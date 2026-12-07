@@ -1,7 +1,5 @@
 import type { IngestRunKind, IngestRunTrigger, UnavailableReason } from "@asklog-lms/contracts";
 import { parseChapters, type ParsedChapter } from "./chapters.js";
-import { availability, type Availability } from "./eligibility.js";
-import type { YouTubeClient, YouTubeVideo } from "./youtube/client.js";
 import { FEED_SIZE, type EmbedStatus, type YouTubeFeed } from "./youtube/feed.js";
 
 /** A run still going after this long is stopped and recorded as failed. */
@@ -17,6 +15,15 @@ const EMBED_CHECKS_AT_ONCE = 4;
  */
 export type IngestKind = IngestRunKind;
 export type IngestTrigger = IngestRunTrigger;
+
+/**
+ * What YouTube's public pages say about a video. `available` is preliminary:
+ * it is necessary for publication but never sufficient, because from outside
+ * a members-only video looks public (vision.md excludes those). `confirmed:
+ * false` is that hold made explicit: a video reaches the public index or a
+ * course only once the streamer confirms its playback in the admin.
+ */
+export type Availability = { available: true; confirmed: false } | { available: false; reason: UnavailableReason };
 
 /** What we know about a video. `null` means "unknown": keep what is stored. */
 export interface VideoSnapshot {
@@ -72,8 +79,6 @@ export interface IngestContext {
   store: IngestStore;
   /** The YouTube channel id ("UC..."). */
   channelId: string;
-  /** The Data API client, when a key is set; otherwise the RSS feed is used. */
-  youtube: YouTubeClient | null;
   feed: YouTubeFeed;
   now?: () => Date;
   /** Defaults to RUN_DEADLINE_MS. */
@@ -115,8 +120,7 @@ async function launch(context: IngestContext, request: IngestRequest) {
   const signal = AbortSignal.timeout(deadlineMs);
   const done = (async () => {
     try {
-      if (context.youtube) await ingestFromApi(context, context.youtube, request.kind, counts, signal);
-      else await ingestFromFeed(context, request.kind, counts, signal);
+      await ingestFromFeed(context, request.kind, counts, signal);
       // A last write that ran past the deadline still fails the run.
       signal.throwIfAborted();
     } catch (caught) {
@@ -130,59 +134,18 @@ async function launch(context: IngestContext, request: IngestRequest) {
   return { runId, done };
 }
 
-async function ingestFromApi(
-  context: IngestContext,
-  youtube: YouTubeClient,
-  kind: IngestKind,
-  counts: IngestCounts,
-  signal: AbortSignal,
-): Promise<void> {
-  const { store, channelId, feed } = context;
-  const now = context.now ?? (() => new Date());
-
-  const channel = await youtube.getChannel(channelId, signal);
-  signal.throwIfAborted();
-  await store.upsertChannel({ externalId: channel.id, handle: channel.handle, title: channel.title });
-
-  const ids = new Set(await youtube.listPlaylistVideoIds(channel.uploadsPlaylistId, signal));
-  if (kind === "reconcile") for (const video of await store.knownVideos(channel.id)) ids.add(video.externalId);
-
-  const found = new Map((await youtube.getVideos([...ids], signal)).map((video) => [video.id, video]));
-  const statuses = await mapLimit([...ids], EMBED_CHECKS_AT_ONCE, signal, async (id, checkSignal) => {
-    const status = availability(found.get(id), channel.id);
-    // The API's word on embedding, checked against the embed endpoint itself.
-    return status.available ? fromEmbedStatus(await feed.embedStatus(id, checkSignal)) : status;
-  });
-  for (const [i, id] of [...ids].entries()) {
-    signal.throwIfAborted();
-    const video = found.get(id);
-    const status = statuses[i]!;
-    counts.checked++;
-    count(counts, status);
-    if (!video) {
-      await store.markUnavailable(id, "removed", now());
-      continue;
-    }
-    await store.saveVideo(channel.id, snapshot(video, status), now());
-    if (status.available) {
-      const chapters = parseChapters(video.description, video.durationSeconds);
-      await store.saveChapterSections(video.id, chapters);
-      counts.sections += chapters.length;
-    }
-  }
-}
-
 /**
- * The key-free first pass: the feed's newest FEED_SIZE videos, checked with
- * oEmbed. The feed gives no duration, so each video's last chapter section
- * has no end (it plays to the video's end) until a length is known.
+ * The channel's public RSS feed: its newest FEED_SIZE videos, each checked
+ * with oEmbed. The YouTube Data API is never used (vision.md). The feed gives
+ * no duration, so each video's last chapter section has no end (it plays to
+ * the video's end) until a length is known.
  *
  * Reconcile rechecks stored videos the feed no longer lists. oEmbed answers
  * the same for public and unlisted videos, so only the feed proves a video
  * public, and only within its window: a video published since the feed's
  * oldest entry (or any video, when the feed lists the whole channel) that is
- * missing from it is not public. An older one cannot be checked without the
- * Data API; it keeps its state unless oEmbed reports it gone.
+ * missing from it is not public. An older one cannot be checked from public
+ * pages; it keeps its state unless oEmbed reports it gone.
  */
 async function ingestFromFeed(context: IngestContext, kind: IngestKind, counts: IngestCounts, signal: AbortSignal): Promise<void> {
   const { store, channelId, feed } = context;
@@ -271,20 +234,6 @@ async function mapLimit<T, R>(
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
   if (failure) throw (failure as { error: unknown }).error;
   return results;
-}
-
-function snapshot(video: YouTubeVideo, status: Availability): VideoSnapshot {
-  return {
-    externalId: video.id,
-    title: video.title,
-    description: video.description,
-    publishedAt: video.publishedAt,
-    // 0 while a stream is scheduled or live: not known yet.
-    durationSeconds: video.durationSeconds || null,
-    thumbnailUrl: video.thumbnailUrl,
-    kind: video.kind,
-    availability: status,
-  };
 }
 
 function fromEmbedStatus(status: EmbedStatus): Availability {
