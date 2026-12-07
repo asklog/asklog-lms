@@ -134,7 +134,8 @@ function VideoCard({ video, onChange }: { video: AdminVideo; onChange: (video: A
 
   function resolve(e: FormEvent) {
     e.preventDefault();
-    if (resolution.trim()) void act("video-resolve", { resolution });
+    // The flag as listed: the api refuses it if the video was flagged again since.
+    if (resolution.trim() && video.flaggedAt) void act("video-resolve", { flaggedAt: video.flaggedAt, resolution });
   }
 
   const facts = [
