@@ -1,0 +1,257 @@
+"use client";
+
+import type {
+  AdminTopic,
+  AdminTopicSection,
+  AdminTopicsOutput,
+  ReviewStatus,
+} from "@asklog-lms/contracts";
+import { formatTimecode } from "@asklog-lms/design";
+import { useEffect, useState, type FormEvent } from "react";
+import { Button } from "@/components/ui/Button";
+import { FilterChip } from "@/components/ui/Chip";
+import { EmptyState, ErrorState, LoadingState } from "@/components/ui/States";
+import { adminCall, failureText } from "@/lib/admin";
+import { useLoad } from "@/lib/useLoad";
+import styles from "./Admin.module.css";
+
+const FILTERS: { value: ReviewStatus | undefined; label: string }[] = [
+  { value: "proposed", label: "To review" },
+  { value: "approved", label: "Approved" },
+  { value: "rejected", label: "Rejected" },
+  { value: undefined, label: "All" },
+];
+
+const PAGE = 50;
+
+/** Topics the agents proposed: approve, reject or rename each, and each section tagged with it. */
+export function TopicReview() {
+  const [filter, setFilter] = useState<ReviewStatus | undefined>("proposed");
+  const [pages, setPages] = useState(1);
+  const loaded = useLoad(
+    () => adminCall<AdminTopicsOutput>("topics", { status: filter, limit: PAGE, offset: (pages - 1) * PAGE }),
+    [filter, pages],
+  );
+  // Pages add up here, and changes are kept as the api answers them, so a decision shows at once.
+  const [topics, setTopics] = useState<AdminTopic[]>([]);
+  // The answer itself, not the hook's result (a new object each render), says when a page arrived.
+  const answer = loaded.status === "ready" ? loaded.data : undefined;
+  useEffect(() => {
+    if (!answer) return;
+    const page = answer.topics;
+    setTopics((shown) => (pages === 1 ? page : [...shown, ...page.filter((x) => !shown.some((s) => s.id === x.id))]));
+    // `pages` is read with the answer, not watched.
+  }, [answer]);
+
+  const replace = (topic: AdminTopic) => setTopics((all) => all.map((t) => (t.id === topic.id ? topic : t)));
+
+  return (
+    <>
+      <div className={styles.toolbar} role="group" aria-label="Show topics">
+        {FILTERS.map((f) => (
+          <FilterChip
+            key={f.label}
+            selected={filter === f.value}
+            onClick={() => {
+              setFilter(f.value);
+              setPages(1);
+              setTopics([]);
+            }}
+          >
+            {f.label}
+          </FilterChip>
+        ))}
+      </div>
+      {loaded.status === "loading" && topics.length === 0 && <LoadingState label="Loading topics" />}
+      {loaded.status === "error" && (
+        <ErrorState title="The topics could not load" actions={<Button onClick={loaded.retry}>Try again</Button>}>
+          {failureText(loaded.error)}
+        </ErrorState>
+      )}
+      {loaded.status === "ready" && topics.length === 0 && (
+        <EmptyState title={filter === "proposed" ? "Nothing to review" : "No topics here"}>
+          {filter === "proposed" ? "Every proposed topic has a decision." : "No topic is in this state."}
+        </EmptyState>
+      )}
+      {topics.length > 0 && (
+        <div className={styles.list}>
+          {topics.map((topic) => (
+            <TopicCard key={topic.id} topic={topic} onChange={replace} />
+          ))}
+        </div>
+      )}
+      {loaded.status === "ready" && loaded.data.page.hasMore && (
+        <div className={styles.toolbar} style={{ marginTop: 20 }}>
+          <Button onClick={() => setPages((n) => n + 1)}>Show more topics</Button>
+        </div>
+      )}
+    </>
+  );
+}
+
+function TopicCard({ topic, onChange }: { topic: AdminTopic; onChange: (topic: AdminTopic) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState(false);
+  const [name, setName] = useState(topic.name);
+
+  async function update(change: { name?: string; status?: "approved" | "rejected" }) {
+    setBusy(true);
+    setError(null);
+    try {
+      onChange(await adminCall<AdminTopic>("topic-update", { topicId: topic.id, ...change }));
+      setRenaming(false);
+    } catch (e) {
+      setError(failureText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function rename(e: FormEvent) {
+    e.preventDefault();
+    if (name.trim() && name.trim() !== topic.name) void update({ name: name.trim() });
+    else setRenaming(false);
+  }
+
+  async function decideSection(section: AdminTopicSection, status: "approved" | "rejected") {
+    setError(null);
+    try {
+      const updated = await adminCall<AdminTopicSection>("topic-section-update", {
+        topicId: topic.id,
+        sectionId: section.sectionId,
+        status,
+      });
+      onChange({ ...topic, sections: topic.sections.map((s) => (s.sectionId === updated.sectionId ? updated : s)) });
+    } catch (e) {
+      setError(failureText(e));
+    }
+  }
+
+  const meta = [
+    topic.proposedBy && `Proposed by ${topic.proposedBy}`,
+    topic.aliases.length > 0 && `Also called ${topic.aliases.join(", ")}`,
+    `${topic.sections.length} ${topic.sections.length === 1 ? "section" : "sections"}`,
+  ].filter(Boolean);
+
+  return (
+    <article className={styles.card} aria-label={topic.name}>
+      <div className={styles.cardHead}>
+        <div style={{ minWidth: 0, flex: "1 1 280px" }}>
+          {renaming ? (
+            <form className={styles.inline} onSubmit={rename}>
+              <label className="sr-only" htmlFor={`name-${topic.id}`}>
+                Topic name
+              </label>
+              <input
+                id={`name-${topic.id}`}
+                className={styles.input}
+                value={name}
+                maxLength={80}
+                onChange={(e) => setName(e.target.value)}
+                autoFocus
+              />
+              <Button type="submit" variant="ink" size="sm" disabled={busy}>
+                Save name
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setName(topic.name);
+                  setRenaming(false);
+                }}
+              >
+                Cancel
+              </Button>
+            </form>
+          ) : (
+            <h2 className={`t-h3 ${styles.cardTitle}`}>
+              {topic.name} <Status status={topic.status} />
+            </h2>
+          )}
+          <p className={styles.meta}>{meta.join(" · ")}</p>
+          {topic.note && <p className="t-small c-2" style={{ marginTop: 8 }}>{topic.note}</p>}
+        </div>
+        <div className={styles.actions}>
+          {!renaming && (
+            <Button size="sm" variant="ghost" onClick={() => setRenaming(true)} disabled={busy}>
+              Rename
+            </Button>
+          )}
+          {topic.status !== "rejected" && (
+            <Button size="sm" onClick={() => update({ status: "rejected" })} disabled={busy}>
+              Reject
+            </Button>
+          )}
+          {topic.status !== "approved" && (
+            <Button size="sm" variant="teal" icon="check" onClick={() => update({ status: "approved" })} disabled={busy}>
+              Approve
+            </Button>
+          )}
+        </div>
+      </div>
+      {error && (
+        <p className={styles.error} role="alert" style={{ marginTop: 12 }}>
+          {error}
+        </p>
+      )}
+      {topic.sections.length > 0 && (
+        <ul className={styles.rows} aria-label={`Sections tagged ${topic.name}`}>
+          {topic.sections.map((section) => (
+            <li key={section.sectionId} className={styles.row}>
+              <div className={styles.rowText}>
+                <span>{section.sectionTitle}</span> <Status status={section.status} />
+                <p className={styles.meta}>
+                  {section.videoTitle} ·{" "}
+                  <span className="t-mono">
+                    {formatTimecode(section.startSeconds)}
+                    {section.endSeconds !== null && `-${formatTimecode(section.endSeconds)}`}
+                  </span>
+                  {section.note && ` · ${section.note}`}
+                </p>
+              </div>
+              <div className={styles.actions}>
+                {section.status !== "rejected" && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => decideSection(section, "rejected")}
+                    aria-label={`Reject ${section.sectionTitle} under ${topic.name}`}
+                  >
+                    Reject
+                  </Button>
+                )}
+                {section.status !== "approved" && (
+                  <Button
+                    size="sm"
+                    variant="soft"
+                    onClick={() => decideSection(section, "approved")}
+                    disabled={topic.status === "rejected"}
+                    aria-label={`Approve ${section.sectionTitle} under ${topic.name}`}
+                    title={topic.status === "rejected" ? "Approve the topic first" : undefined}
+                  >
+                    Approve
+                  </Button>
+                )}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </article>
+  );
+}
+
+const STATUS_LABELS: Record<string, string> = {
+  proposed: "To review",
+  approved: "Approved",
+  rejected: "Rejected",
+  draft: "Draft",
+  published: "Published",
+};
+
+/** A review or publishing state as a small label. */
+export function Status({ status, label }: { status: string; label?: string }) {
+  return <span className={`${styles.status} ${styles[status] ?? ""}`}>{label ?? STATUS_LABELS[status] ?? status}</span>;
+}
