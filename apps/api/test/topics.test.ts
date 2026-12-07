@@ -31,6 +31,7 @@ beforeEach(async () => {
           externalId,
           title: `Stream ${externalId}`,
           publishedAt: new Date("2026-12-01T18:00:00Z"),
+          durationSeconds: 3600,
           privacyStatus: "public",
           embeddable: true,
           availability: "available",
