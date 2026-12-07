@@ -15,10 +15,13 @@
 
 .nav {
   display: flex;
-  flex-wrap: wrap;
   gap: 4px;
+  /* One row of tabs on a phone, scrolled sideways rather than wrapped. */
+  overflow-x: auto;
+  scrollbar-width: none;
   margin-bottom: 32px;
-  border-bottom: 1px solid var(--line);
+  /* The rule under the tabs, drawn inside so the scroll box does not clip the current tab's underline. */
+  box-shadow: inset 0 -1px var(--line);
 }
 
 .navLink {
@@ -27,10 +30,10 @@
   gap: 8px;
   min-height: var(--hit);
   padding: 0 14px;
-  margin-bottom: -1px;
   border-bottom: 2px solid transparent;
   color: var(--text-2);
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .navLink:hover {
@@ -210,7 +213,8 @@ textarea.input {
 }
 
 .inline .input {
-  flex: 1 1 220px;
+  flex: 1 1 140px;
+  min-width: 0;
   width: auto;
 }
 
@@ -291,7 +295,7 @@ textarea.input {
 
 .overview {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
   gap: 16px;
 }
 
@@ -306,6 +310,12 @@ textarea.input {
 
 .stat:hover {
   border-color: var(--line-strong);
+}
+
+@media (max-width: 720px) {
+  .stat {
+    padding: 16px;
+  }
 }
 
 .statValue {
@@ -332,5 +342,26 @@ textarea.input {
 @media (max-width: 560px) {
   .videoRow {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* A phone: cards and modules lose some padding, and a lesson's controls go under its title. */
+@media (max-width: 560px) {
+  .card {
+    padding: 16px;
+  }
+
+  .module {
+    padding: 12px;
+  }
+
+  .lesson,
+  .row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .lesson > :last-child,
+  .row > :last-child {
+    justify-self: start;
   }
 }
