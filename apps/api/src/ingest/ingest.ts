@@ -1,5 +1,6 @@
-import type { IngestRunKind, IngestRunTrigger, UnavailableReason } from "@asklog-lms/contracts";
+import type { IngestRunKind, IngestRunTrigger, PrivacyStatus, UnavailableReason, VideoKind } from "@asklog-lms/contracts";
 import { parseChapters, type ParsedChapter } from "./chapters.js";
+import { ingestContext } from "./config.js";
 import { FEED_SIZE, type EmbedStatus, type YouTubeFeed } from "./youtube/feed.js";
 
 /** A run still going after this long is stopped and recorded as failed. */
@@ -33,7 +34,10 @@ export interface VideoSnapshot {
   publishedAt: Date;
   durationSeconds: number | null;
   thumbnailUrl: string | null;
-  kind: "live" | "upload" | null;
+  viewCount: number | null;
+  kind: VideoKind | null;
+  privacyStatus: PrivacyStatus;
+  embeddable: boolean;
   availability: Availability;
 }
 
@@ -42,7 +46,7 @@ export interface IngestCounts {
   checked: number;
   available: number;
   unavailable: number;
-  /** Chapter sections written. */
+  /** Chapter sections kept in line with the descriptions. */
   sections: number;
 }
 
@@ -58,18 +62,23 @@ export interface IngestStore {
    * Inserts or updates a video, stamping it as seen at `at`. Leaves the
    * streamer's own fields (exclusion, playback confirmation) alone, and
    * `null` fields as stored. A video that stops being available loses its
-   * confirmation, so it is held again if it comes back.
+   * confirmation, so it is held again if it comes back. Returns the
+   * availability stored: not_ready for an available video whose length is
+   * not known yet (the feed gives none).
    */
-  saveVideo(channelExternalId: string, video: VideoSnapshot, at: Date): Promise<void>;
+  saveVideo(channelExternalId: string, video: VideoSnapshot, at: Date): Promise<Availability>;
   /** Flags a stored video unavailable; does nothing for a video not stored. */
   markUnavailable(videoExternalId: string, reason: UnavailableReason, at: Date): Promise<void>;
   /**
    * Makes the video's chapter sections match `chapters`, keyed by start time.
    * A last chapter without an end gets the video's stored length when that
    * is known, and otherwise stays open (it plays to the video's end).
-   * Sections the streamer approved or edited are kept.
+   * Sections the streamer approved or edited are kept. Once the video has
+   * sections that are not chapters (stream content, the streamer's), no
+   * chapter sections are written. Returns how many chapter sections it keeps
+   * in line.
    */
-  saveChapterSections(videoExternalId: string, chapters: ParsedChapter[]): Promise<void>;
+  saveChapterSections(videoExternalId: string, chapters: ParsedChapter[]): Promise<number>;
   /** Records a new run as running; refuses if another run is still running. */
   startRun(run: { kind: IngestKind; trigger: IngestTrigger; triggeredBy: string | null }): Promise<string>;
   finishRun(runId: string, outcome: { counts: IngestCounts; error: string | null }): Promise<void>;
@@ -96,7 +105,7 @@ export interface IngestRequest {
  * Records a run and starts it in the background; returns its id at once.
  * The run's row says when it finished, with its counts or its error.
  */
-export async function startIngestRun(context: IngestContext, request: IngestRequest): Promise<string> {
+export async function startIngestRun(request: IngestRequest, context: IngestContext = ingestContext()): Promise<string> {
   const { runId, done } = await launch(context, request);
   // The outcome is in the run's row; the error was recorded there.
   done.catch(() => {});
@@ -105,8 +114,8 @@ export async function startIngestRun(context: IngestContext, request: IngestRequ
 
 /** Records a run, runs it and waits for it: for the nightly job and the CLI. */
 export async function runIngest(
-  context: IngestContext,
   request: IngestRequest,
+  context: IngestContext = ingestContext(),
 ): Promise<{ runId: string; counts: IngestCounts }> {
   const { runId, done } = await launch(context, request);
   return { runId, counts: await done };
@@ -124,7 +133,8 @@ async function launch(context: IngestContext, request: IngestRequest) {
       // A last write that ran past the deadline still fails the run.
       signal.throwIfAborted();
     } catch (caught) {
-      const error = signal.aborted ? new Error(`Run stopped at its ${deadlineMs / 1000} s deadline`, { cause: caught }) : caught;
+      // No cause: the recorded message is the root cause's, and this is it.
+      const error = signal.aborted ? new Error(`Run stopped at its ${deadlineMs / 1000} s deadline`) : caught;
       await context.store.finishRun(runId, { counts, error: errorMessage(error) });
       throw error;
     }
@@ -161,9 +171,7 @@ async function ingestFromFeed(context: IngestContext, kind: IngestKind, counts: 
   for (const [i, video] of channel.videos.entries()) {
     signal.throwIfAborted();
     const status = statuses[i]!;
-    counts.checked++;
-    count(counts, status);
-    await store.saveVideo(
+    const stored = await store.saveVideo(
       channelId,
       {
         externalId: video.id,
@@ -172,15 +180,21 @@ async function ingestFromFeed(context: IngestContext, kind: IngestKind, counts: 
         publishedAt: video.publishedAt,
         durationSeconds: null,
         thumbnailUrl: video.thumbnailUrl,
+        viewCount: video.viewCount,
         kind: null,
+        // The feed lists public videos only.
+        privacyStatus: "public",
+        embeddable: status.available || status.reason !== "not_embeddable",
         availability: status,
       },
       now(),
     );
+    counts.checked++;
+    count(counts, stored);
+    // Chapters seed sections for any video YouTube plays, before its length is known.
     if (status.available) {
       const chapters = parseChapters(video.description, null);
-      await store.saveChapterSections(video.id, chapters);
-      counts.sections += chapters.length;
+      counts.sections += await store.saveChapterSections(video.id, chapters);
     }
   }
 
@@ -245,6 +259,19 @@ function count(counts: IngestCounts, status: Availability): void {
   else counts.unavailable++;
 }
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+/**
+ * The root cause's message. A failed query's own message repeats the SQL and
+ * every parameter (whole video descriptions), so its cause is what is kept.
+ */
+export function errorMessage(error: unknown): string {
+  let root = error;
+  while (root instanceof Error && root.cause instanceof Error) root = root.cause;
+  if (!(root instanceof Error)) return String(root);
+  if (root.message) return root.message;
+  // A connection refused on every address (IPv6 and IPv4) is an
+  // AggregateError with no message of its own.
+  if (root instanceof AggregateError && root.errors.length > 0) {
+    return [...new Set(root.errors.map(errorMessage))].join("; ");
+  }
+  return (root as { code?: string }).code ?? root.name;
 }

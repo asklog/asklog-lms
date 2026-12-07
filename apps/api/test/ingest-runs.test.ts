@@ -19,7 +19,11 @@ import { FEED_SIZE, YouTubeFeed, type EmbedStatus, type FeedVideo } from "../src
 const CHANNEL = "UCchannel";
 const NOW = new Date("2026-12-07T03:00:00Z");
 
-/** The store as plain maps, with the same semantics the Postgres one has. */
+/**
+ * The store as plain maps, with the same semantics the Postgres one has,
+ * except that a video of unknown length stays available here (the Postgres
+ * store's not_ready rule is tested in ingest-store.test.ts).
+ */
 class MemoryStore implements IngestStore {
   channels = new Map<string, { handle: string | null; title: string }>();
   videos = new Map<string, VideoSnapshot & { lastSeenAt: Date }>();
@@ -45,6 +49,7 @@ class MemoryStore implements IngestStore {
       kind: video.kind ?? stored?.kind ?? null,
       lastSeenAt: at,
     });
+    return video.availability;
   }
   async markUnavailable(id: string, reason: UnavailableReason) {
     const stored = this.videos.get(id);
@@ -52,6 +57,7 @@ class MemoryStore implements IngestStore {
   }
   async saveChapterSections(id: string, chapters: ParsedChapter[]) {
     this.sections.set(id, chapters);
+    return chapters.length;
   }
   async startRun(run: { kind: string; trigger: string }) {
     if (this.runs.some((r) => !r.finished)) throw new Error("a run is already running");
@@ -73,6 +79,7 @@ function feedVideo(id: string, publishedAt = new Date("2026-12-01T18:00:00Z")): 
     description: "0:00 Intro\n5:00 Setup\n20:00 Deploy",
     publishedAt,
     thumbnailUrl: null,
+    viewCount: null,
   };
 }
 
@@ -99,7 +106,7 @@ describe("ingest from the RSS feed", () => {
     const store = new MemoryStore();
     const feed = fakeFeed([feedVideo("a"), feedVideo("b")], { b: "not_embeddable" });
 
-    const { counts } = await runIngest(context(store, feed), manualSync);
+    const { counts } = await runIngest(manualSync, context(store, feed));
 
     expect(counts).toEqual({ checked: 2, available: 1, unavailable: 1, sections: 3 });
     expect(store.videos.get("a")?.availability).toEqual({ available: true, confirmed: false });
@@ -118,21 +125,21 @@ describe("ingest from the RSS feed", () => {
     const store = new MemoryStore();
     const feed = fakeFeed([feedVideo("a"), feedVideo("b")]);
 
-    await runIngest(context(store, feed), manualSync);
+    await runIngest(manualSync, context(store, feed));
     const first = structuredClone([...store.videos, ...store.sections]);
-    await runIngest(context(store, feed), manualSync);
+    await runIngest(manualSync, context(store, feed));
 
     expect([...store.videos, ...store.sections]).toEqual(first);
   });
 
   it("keeps what is stored that the feed does not know", async () => {
     const store = new MemoryStore();
-    await runIngest(context(store, fakeFeed([feedVideo("a")])), manualSync);
+    await runIngest(manualSync, context(store, fakeFeed([feedVideo("a")])));
     const stored = store.videos.get("a")!;
     stored.durationSeconds = 3600;
     stored.kind = "live";
 
-    await runIngest(context(store, fakeFeed([feedVideo("a")])), manualSync);
+    await runIngest(manualSync, context(store, fakeFeed([feedVideo("a")])));
 
     expect(store.videos.get("a")?.durationSeconds).toBe(3600);
     expect(store.videos.get("a")?.kind).toBe("live");
@@ -140,21 +147,21 @@ describe("ingest from the RSS feed", () => {
 
   it("sync does not recheck videos outside the feed", async () => {
     const store = new MemoryStore();
-    await runIngest(context(store, fakeFeed([feedVideo("a"), feedVideo("b")])), manualSync);
+    await runIngest(manualSync, context(store, fakeFeed([feedVideo("a"), feedVideo("b")])));
 
-    await runIngest(context(store, fakeFeed([feedVideo("a")], { b: "removed" })), manualSync);
+    await runIngest(manualSync, context(store, fakeFeed([feedVideo("a")], { b: "removed" })));
 
     expect(store.videos.get("b")?.availability).toEqual({ available: true, confirmed: false });
   });
 
   it("reconcile flags stored videos oEmbed can no longer play", async () => {
     const store = new MemoryStore();
-    await runIngest(context(store, fakeFeed([feedVideo("a"), feedVideo("b"), feedVideo("c")])), manualSync);
+    await runIngest(manualSync, context(store, fakeFeed([feedVideo("a"), feedVideo("b"), feedVideo("c")])));
 
     // The feed lists the whole channel (fewer than FEED_SIZE videos), so a
     // video missing from it is not public, even when oEmbed still plays it.
     const later = fakeFeed([feedVideo("a")], { b: "removed", c: "embeddable" });
-    await runIngest(context(store, later), nightly);
+    await runIngest(nightly, context(store, later));
 
     expect(store.videos.get("b")?.availability).toEqual({ available: false, reason: "removed" });
     expect(store.videos.get("c")?.availability).toEqual({ available: false, reason: "unlisted" });
@@ -163,13 +170,10 @@ describe("ingest from the RSS feed", () => {
   it("reconcile treats a video missing from the feed's window as not public, and leaves older ones", async () => {
     const store = new MemoryStore();
     // Stored earlier: one inside today's window (Nov 20 .. Dec 1), one older.
-    await runIngest(
-      context(store, fakeFeed([feedVideo("inside", new Date("2026-11-25T18:00:00Z")), feedVideo("older", new Date("2026-11-01T18:00:00Z"))])),
-      manualSync,
-    );
+    await runIngest(manualSync, context(store, fakeFeed([feedVideo("inside", new Date("2026-11-25T18:00:00Z")), feedVideo("older", new Date("2026-11-01T18:00:00Z"))])));
 
     // Both are gone from a full feed, and oEmbed still embeds both.
-    await runIngest(context(store, fakeFeed(fullFeed("new"))), nightly);
+    await runIngest(nightly, context(store, fakeFeed(fullFeed("new"))));
 
     expect(store.videos.get("inside")?.availability).toEqual({ available: false, reason: "unlisted" });
     // Older than the feed reaches: nothing proves it is not public.
@@ -190,7 +194,7 @@ describe("runs", () => {
       },
     }) as YouTubeFeed;
 
-    const runId = await startIngestRun(context(store, slow), manualSync);
+    const runId = await startIngestRun(manualSync, context(store, slow));
 
     expect(runId).toBe("run-1");
     expect(store.runs[0]?.finished).toBeUndefined();
@@ -210,7 +214,7 @@ describe("runs", () => {
       },
     } as unknown as YouTubeFeed;
 
-    await expect(runIngest(context(store, broken), nightly)).rejects.toThrow(/500/);
+    await expect(runIngest(nightly, context(store, broken))).rejects.toThrow(/500/);
 
     expect(store.runs[0]?.finished).toEqual({
       counts: { checked: 0, available: 0, unavailable: 0, sections: 0 },
@@ -222,7 +226,7 @@ describe("runs", () => {
     const store = new MemoryStore();
     const broken = { getChannel: async () => Promise.reject(new Error("down")) } as unknown as YouTubeFeed;
 
-    await startIngestRun(context(store, broken), manualSync);
+    await startIngestRun(manualSync, context(store, broken));
     await vi.waitFor(() => expect(store.runs[0]?.finished).toBeDefined());
 
     expect(store.runs[0]?.finished?.error).toBe("down");
@@ -231,19 +235,19 @@ describe("runs", () => {
   it("stops a run at its deadline, records why, and frees the slot for the next one", async () => {
     const store = new MemoryStore();
     const hanging = {
-      getChannel: async () => ({ channelId: CHANNEL, title: "Asklog", videos: [{ id: "a", channelId: CHANNEL, title: "A", description: "", publishedAt: NOW, thumbnailUrl: null }] }),
+      getChannel: async () => ({ channelId: CHANNEL, title: "Asklog", videos: [{ id: "a", channelId: CHANNEL, title: "A", description: "", publishedAt: NOW, thumbnailUrl: null, viewCount: null }] }),
       // Never answers; gives up only when the run's signal fires.
       embedStatus: (_id: string, signal: AbortSignal) =>
         new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason))),
     } as unknown as YouTubeFeed;
 
-    await expect(runIngest({ ...context(store, hanging), runDeadlineMs: 50 }, nightly)).rejects.toThrow("deadline");
+    await expect(runIngest(nightly, { ...context(store, hanging), runDeadlineMs: 50 })).rejects.toThrow("deadline");
 
     expect(store.runs[0]?.finished).toEqual({
       counts: { checked: 0, available: 0, unavailable: 0, sections: 0 },
       error: "Run stopped at its 0.05 s deadline",
     });
-    await expect(runIngest(context(store, fakeFeed([])), manualSync)).resolves.toMatchObject({ runId: "run-2" });
+    await expect(runIngest(manualSync, context(store, fakeFeed([])))).resolves.toMatchObject({ runId: "run-2" });
   });
 
   it("fails a run at its deadline even when the last write is what ran late", async () => {
@@ -254,8 +258,8 @@ describe("runs", () => {
       return saveVideo(...args);
     };
 
-    const feed = fakeFeed([{ id: "a", channelId: CHANNEL, title: "A", description: "", publishedAt: NOW, thumbnailUrl: null }]);
-    await expect(runIngest({ ...context(store, feed), runDeadlineMs: 40 }, manualSync)).rejects.toThrow("deadline");
+    const feed = fakeFeed([{ id: "a", channelId: CHANNEL, title: "A", description: "", publishedAt: NOW, thumbnailUrl: null, viewCount: null }]);
+    await expect(runIngest(manualSync, { ...context(store, feed), runDeadlineMs: 40 })).rejects.toThrow("deadline");
 
     expect(store.runs[0]?.finished?.error).toBe("Run stopped at its 0.04 s deadline");
   });
@@ -272,7 +276,7 @@ describe("runs", () => {
       getChannel: async () => ({
         channelId: CHANNEL,
         title: "Asklog",
-        videos: Array.from({ length: 10 }, (_, i) => ({ id: `v${i}`, channelId: CHANNEL, title: "V", description: "", publishedAt: NOW, thumbnailUrl: null })),
+        videos: Array.from({ length: 10 }, (_, i) => ({ id: `v${i}`, channelId: CHANNEL, title: "V", description: "", publishedAt: NOW, thumbnailUrl: null, viewCount: null })),
       }),
       embedStatus: (id: string, signal: AbortSignal) => {
         events.push(`start ${id}`);
@@ -287,7 +291,7 @@ describe("runs", () => {
       },
     } as unknown as YouTubeFeed;
 
-    await expect(runIngest(context(store, feed), manualSync)).rejects.toThrow("oEmbed for v0: 500");
+    await expect(runIngest(manualSync, context(store, feed))).rejects.toThrow("oEmbed for v0: 500");
 
     expect(events).toEqual(["start v0", "start v1", "start v2", "start v3", "cancelled v1", "cancelled v2", "cancelled v3", "finished"]);
     expect(store.runs[0]?.finished?.error).toBe("oEmbed for v0: 500");
@@ -303,7 +307,10 @@ describe("runs", () => {
       publishedAt: NOW,
       durationSeconds: null,
       thumbnailUrl: null,
+      viewCount: null,
       kind: null,
+      privacyStatus: "public",
+      embeddable: true,
       availability: { available: true, confirmed: false },
     };
     await store.saveVideo(CHANNEL, stored, NOW);
@@ -311,7 +318,7 @@ describe("runs", () => {
     const cut = `<?xml version="1.0"?><feed xmlns:yt="http://www.youtube.com/xml/schemas/2015"><yt:channelId>${CHANNEL}</yt:channelId><title>Asklog</title>`;
     const feed = new YouTubeFeed({ fetch: (async () => new Response(cut, { status: 200 })) as typeof fetch });
 
-    await expect(runIngest(context(store, feed), nightly)).rejects.toThrow("not complete XML");
+    await expect(runIngest(nightly, context(store, feed))).rejects.toThrow("not complete XML");
 
     expect(store.runs[0]?.finished?.error).toMatch(/not complete XML/);
     expect(store.channels.size).toBe(0);
@@ -324,7 +331,7 @@ describe("runs", () => {
     const feed = {
       getChannel: async () => ({
         title: "Asklog",
-        videos: Array.from({ length: 10 }, (_, i) => ({ id: `v${i}`, channelId: CHANNEL, title: "V", description: "", publishedAt: NOW, thumbnailUrl: null })),
+        videos: Array.from({ length: 10 }, (_, i) => ({ id: `v${i}`, channelId: CHANNEL, title: "V", description: "", publishedAt: NOW, thumbnailUrl: null, viewCount: null })),
       }),
       embedStatus: async () => {
         most = Math.max(most, ++inFlight);
@@ -334,7 +341,7 @@ describe("runs", () => {
       },
     } as unknown as YouTubeFeed;
 
-    const { counts } = await runIngest(context(new MemoryStore(), feed), manualSync);
+    const { counts } = await runIngest(manualSync, context(new MemoryStore(), feed));
 
     expect(counts.checked).toBe(10);
     expect(most).toBe(4);

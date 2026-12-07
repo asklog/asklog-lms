@@ -8,6 +8,7 @@ export interface FeedVideo {
   description: string;
   publishedAt: Date;
   thumbnailUrl: string | null;
+  viewCount: number | null;
 }
 
 /** What oEmbed says about playing a video in our embed. */
@@ -133,6 +134,7 @@ export function parseFeed(xml: string): Feed {
     description: entry["media:group"]?.["media:description"] ?? "",
     publishedAt: new Date(entry.published),
     thumbnailUrl: entry["media:group"]?.["media:thumbnail"]?.["@_url"] ?? null,
+    viewCount: count(entry["media:group"]?.["media:community"]?.["media:statistics"]?.["@_views"]),
   }));
   // The feed's root writes the id without its "UC" prefix; entries keep it.
   return { channelId: root.startsWith("UC") ? root : `UC${root}`, title: feed.title, videos };
@@ -146,5 +148,11 @@ interface FeedEntry {
   "media:group"?: {
     "media:description"?: string;
     "media:thumbnail"?: { "@_url"?: string };
+    "media:community"?: { "media:statistics"?: { "@_views"?: string } };
   };
+}
+
+function count(text: string | undefined): number | null {
+  const value = Number(text);
+  return text !== undefined && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }

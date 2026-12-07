@@ -1,0 +1,326 @@
+/**
+ * The ingest's Postgres store (src/ingest/store.ts) on a real, migrated
+ * database: runs from the RSS feed write channels, videos and chapter
+ * sections idempotently; a video is available only once its length is known;
+ * what the streamer decided survives every run; a video that goes away is
+ * withdrawn and, when a course uses it, flagged; and only one run runs at a
+ * time.
+ */
+import { and, eq } from "drizzle-orm";
+import { beforeEach, describe, expect, it } from "vitest";
+import { db } from "../src/db/client.js";
+import { channels, courseModules, courses, ingestRuns, lessons, sections, videos } from "../src/db/schema.js";
+import { runIngest, type IngestContext } from "../src/ingest/ingest.js";
+import { IngestRunActiveError, ingestStore } from "../src/ingest/store.js";
+import type { EmbedStatus, FeedVideo, YouTubeFeed } from "../src/ingest/youtube/feed.js";
+import { useTestDatabase } from "./helpers/database.js";
+
+useTestDatabase();
+
+const CHANNEL = "UCuSGmiNKS2yBPbCWfh3SG3w";
+const CHAPTERS = "Today:\n0:00 Intro\n5:00 Setting up k3s\n20:00 Argo CD sync";
+
+const feedVideo = (id: string, overrides: Partial<FeedVideo> = {}): FeedVideo => ({
+  id,
+  channelId: CHANNEL,
+  title: `Stream ${id}`,
+  description: CHAPTERS,
+  publishedAt: new Date("2026-12-01T18:00:00Z"),
+  thumbnailUrl: `https://i2.ytimg.com/vi/${id}/hqdefault.jpg`,
+  viewCount: 724,
+  ...overrides,
+});
+
+function feed(videos: FeedVideo[], embed: Record<string, EmbedStatus> = {}) {
+  return {
+    getChannel: async () => ({ channelId: CHANNEL, title: "Asklog", videos }),
+    embedStatus: async (id: string) => embed[id] ?? "embeddable",
+  } as unknown as YouTubeFeed;
+}
+
+let clock = new Date("2026-12-07T03:00:00Z");
+
+function run(source: { feed?: YouTubeFeed }, kind: "sync" | "reconcile" = "sync") {
+  const context: IngestContext = {
+    store: ingestStore(),
+    channelId: CHANNEL,
+    feed: source.feed ?? feed([]),
+    now: () => clock,
+  };
+  return runIngest({ kind, trigger: kind === "reconcile" ? "nightly" : "manual", triggeredBy: null }, context);
+}
+
+/** Gives a stored video its length, as the stream content loader does. */
+async function giveLength(externalId: string, seconds = 3600) {
+  await db().update(videos).set({ durationSeconds: seconds, kind: "live" }).where(eq(videos.externalId, externalId));
+}
+
+const video = async (externalId: string) => (await db().select().from(videos).where(eq(videos.externalId, externalId)))[0];
+
+async function sectionsOf(externalId: string) {
+  return db()
+    .select({ start: sections.startSeconds, end: sections.endSeconds, title: sections.title, status: sections.status, source: sections.source })
+    .from(sections)
+    .innerJoin(videos, eq(videos.id, sections.videoId))
+    .where(eq(videos.externalId, externalId))
+    .orderBy(sections.startSeconds);
+}
+
+/** A published course whose one lesson is `externalId` as a whole video. */
+async function courseUsing(externalId: string) {
+  const v = (await video(externalId))!;
+  const [course] = await db().insert(courses).values({ slug: `c-${externalId.toLowerCase()}`, title: "Course" }).returning();
+  const [module] = await db().insert(courseModules).values({ courseId: course!.id, position: 1, title: "M" }).returning();
+  await db().insert(lessons).values({ moduleId: module!.id, position: 1, kind: "video", videoId: v.id });
+}
+
+beforeEach(async () => {
+  clock = new Date("2026-12-07T03:00:00Z");
+  // The api's login may change rows but not truncate.
+  for (const table of [ingestRuns, lessons, courseModules, courses, sections, videos, channels]) await db().delete(table);
+});
+
+describe("an RSS run", () => {
+  it("stores the channel, a video of unknown length as not ready, and its chapter sections, the last one open-ended", async () => {
+    const { counts } = await run({ feed: feed([feedVideo("vid00000001")]) });
+
+    expect(counts).toEqual({ checked: 1, available: 0, unavailable: 1, sections: 3 });
+    expect(await db().select({ title: channels.title, externalId: channels.externalId }).from(channels)).toEqual([
+      { title: "Asklog", externalId: CHANNEL },
+    ]);
+    expect(await video("vid00000001")).toMatchObject({
+      kind: null,
+      durationSeconds: null,
+      viewCount: 724,
+      privacyStatus: "public",
+      embeddable: true,
+      availability: "unavailable",
+      unavailableReason: "not_ready",
+      playbackConfirmedAt: null,
+      // Not every end is known yet.
+      chapters: [],
+      lastSeenAt: clock,
+    });
+    expect(await sectionsOf("vid00000001")).toEqual([
+      { start: 0, end: 300, title: "Intro", status: "proposed", source: "chapter" },
+      { start: 300, end: 1200, title: "Setting up k3s", status: "proposed", source: "chapter" },
+      { start: 1200, end: null, title: "Argo CD sync", status: "proposed", source: "chapter" },
+    ]);
+  });
+
+  it("is idempotent", async () => {
+    const source = { feed: feed([feedVideo("vid00000001"), feedVideo("vid00000002", { description: "" })]) };
+    await run(source);
+    const snapshot = async () => ({
+      videos: await db().select().from(videos).orderBy(videos.externalId),
+      sections: await db().select().from(sections).orderBy(sections.videoId, sections.startSeconds),
+    });
+    const first = await snapshot();
+
+    await run(source);
+
+    const second = await snapshot();
+    expect(second.sections).toEqual(first.sections);
+    expect(second.videos.map(({ updatedAt: _u, lastSeenAt: _l, ...v }) => v)).toEqual(
+      first.videos.map(({ updatedAt: _u, lastSeenAt: _l, ...v }) => v),
+    );
+  });
+
+  it("makes a video available once its length is known, keeping what the feed does not know", async () => {
+    await run({ feed: feed([feedVideo("vid00000001")]) });
+    await giveLength("vid00000001");
+
+    const { counts } = await run({ feed: feed([feedVideo("vid00000001")]) });
+
+    expect(counts).toMatchObject({ available: 1, unavailable: 0 });
+    expect(await video("vid00000001")).toMatchObject({
+      availability: "available",
+      unavailableReason: null,
+      unavailableSince: null,
+      kind: "live",
+      durationSeconds: 3600,
+      viewCount: 724,
+      chapters: [
+        { title: "Intro", startSeconds: 0, endSeconds: 300 },
+        { title: "Setting up k3s", startSeconds: 300, endSeconds: 1200 },
+        { title: "Argo CD sync", startSeconds: 1200, endSeconds: 3600 },
+      ],
+    });
+    // The stored length closes the last chapter.
+    expect((await sectionsOf("vid00000001")).at(-1)).toMatchObject({ start: 1200, end: 3600 });
+  });
+});
+
+describe("the streamer's decisions", () => {
+  it("survive every run", async () => {
+    await run({ feed: feed([feedVideo("vid00000001")]) });
+    const v = (await video("vid00000001"))!;
+    await db()
+      .update(videos)
+      .set({ excluded: true, playbackConfirmedAt: new Date("2026-12-07T04:00:00Z"), playbackConfirmedBy: "subham" })
+      .where(eq(videos.id, v.id));
+    await db()
+      .update(sections)
+      .set({ status: "approved", title: "Installing k3s on one node" })
+      .where(and(eq(sections.videoId, v.id), eq(sections.startSeconds, 300)));
+
+    // The description drops the k3s chapter and renames the intro.
+    await run({ feed: feed([feedVideo("vid00000001", { description: "0:00 Welcome\n20:00 Argo CD sync\n40:00 Wrap up" })]) });
+
+    expect(await video("vid00000001")).toMatchObject({ excluded: true, playbackConfirmedBy: "subham" });
+    expect(await sectionsOf("vid00000001")).toEqual([
+      { start: 0, end: 1200, title: "Welcome", status: "proposed", source: "chapter" },
+      { start: 300, end: 1200, title: "Installing k3s on one node", status: "approved", source: "chapter" },
+      { start: 1200, end: 2400, title: "Argo CD sync", status: "proposed", source: "chapter" },
+      { start: 2400, end: null, title: "Wrap up", status: "proposed", source: "chapter" },
+    ]);
+  });
+
+  it("sections from the stream content or the streamer take over from chapters", async () => {
+    await run({ feed: feed([feedVideo("vid00000001")]) });
+    const v = (await video("vid00000001"))!;
+    await db()
+      .update(sections)
+      .set({ status: "approved" })
+      .where(and(eq(sections.videoId, v.id), eq(sections.startSeconds, 300)));
+    await db().insert(sections).values({ videoId: v.id, startSeconds: 600, endSeconds: 900, title: "Mine", source: "manual" });
+
+    const { counts } = await run({ feed: feed([feedVideo("vid00000001", { description: "0:00 Welcome\n10:00 Middle\n20:00 Argo CD sync" })]) });
+
+    // Unreviewed chapter sections go; the reviewed one and the streamer's stay.
+    expect(await sectionsOf("vid00000001")).toEqual([
+      { start: 300, end: 1200, title: "Setting up k3s", status: "approved", source: "chapter" },
+      { start: 600, end: 900, title: "Mine", status: "proposed", source: "manual" },
+    ]);
+    expect(counts.sections).toBe(0);
+  });
+
+  it("an unreviewed chapter section a course uses is kept when its chapter goes", async () => {
+    await run({ feed: feed([feedVideo("vid00000001")]) });
+    const v = (await video("vid00000001"))!;
+    const [section] = await db().select().from(sections).where(and(eq(sections.videoId, v.id), eq(sections.startSeconds, 300)));
+    const [course] = await db().insert(courses).values({ slug: "k3s", title: "k3s" }).returning();
+    const [module] = await db().insert(courseModules).values({ courseId: course!.id, position: 1, title: "M" }).returning();
+    await db().insert(lessons).values({ moduleId: module!.id, position: 1, kind: "section", sectionId: section!.id });
+
+    await run({ feed: feed([feedVideo("vid00000001", { description: "" })]) });
+
+    expect((await sectionsOf("vid00000001")).map((s) => s.start)).toEqual([300]);
+  });
+});
+
+describe("a video that goes away", () => {
+  it("is withdrawn: unconfirmed, transcripts cleared, flagged when a course uses it", async () => {
+    await run({ feed: feed([feedVideo("vid00000001"), feedVideo("vid00000002")]) });
+    await giveLength("vid00000001");
+    await giveLength("vid00000002");
+    await run({ feed: feed([feedVideo("vid00000001"), feedVideo("vid00000002")]) });
+    await courseUsing("vid00000001");
+    await db().update(videos).set({ playbackConfirmedAt: clock, playbackConfirmedBy: "subham" });
+    await db().update(sections).set({ transcriptText: "today we install k3s" });
+
+    clock = new Date("2026-12-08T03:00:00Z");
+    // Neither is in the feed any more: one was deleted, one had embedding turned off.
+    const { counts } = await run({ feed: feed([], { vid00000001: "removed", vid00000002: "not_embeddable" }) }, "reconcile");
+
+    expect(counts).toMatchObject({ checked: 2, unavailable: 2 });
+    expect(await video("vid00000001")).toMatchObject({
+      availability: "unavailable",
+      unavailableReason: "removed",
+      unavailableSince: clock,
+      playbackConfirmedAt: null,
+      flaggedAt: clock,
+    });
+    expect(await video("vid00000002")).toMatchObject({ unavailableReason: "not_embeddable", flaggedAt: null });
+    expect(await db().select({ t: sections.transcriptText }).from(sections)).toEqual(
+      Array.from({ length: 6 }, () => ({ t: null })),
+    );
+
+    // A later run keeps when it first went away, and does not flag it again.
+    const flagged = clock;
+    clock = new Date("2026-12-09T03:00:00Z");
+    await run({ feed: feed([], { vid00000001: "removed" }) }, "reconcile");
+    expect(await video("vid00000001")).toMatchObject({ unavailableSince: flagged, flaggedAt: flagged });
+  });
+
+  it("comes back held, until the streamer confirms it again", async () => {
+    await run({ feed: feed([feedVideo("vid00000001")]) });
+    await giveLength("vid00000001");
+    await run({ feed: feed([feedVideo("vid00000001")]) });
+    await db().update(videos).set({ playbackConfirmedAt: clock, playbackConfirmedBy: "subham" });
+
+    // Gone from a feed that lists the whole channel, though oEmbed still embeds it: unlisted.
+    await run({ feed: feed([]) }, "reconcile");
+    expect(await video("vid00000001")).toMatchObject({ availability: "unavailable", unavailableReason: "unlisted", playbackConfirmedAt: null });
+
+    await run({ feed: feed([feedVideo("vid00000001")]) });
+    expect(await video("vid00000001")).toMatchObject({
+      availability: "available",
+      unavailableReason: null,
+      unavailableSince: null,
+      playbackConfirmedAt: null,
+    });
+  });
+
+  it("reconcile also checks course videos from other channels", async () => {
+    await run({ feed: feed([]) });
+    const [other] = await db().insert(channels).values({ externalId: "UCsomeoneelse", title: "Someone else" }).returning();
+    await db().insert(videos).values({
+      channelId: other!.id,
+      externalId: "vid00000009",
+      title: "A talk",
+      durationSeconds: 600,
+      privacyStatus: "public",
+      embeddable: true,
+      availability: "available",
+    });
+    await courseUsing("vid00000009");
+
+    await run({ feed: feed([], { vid00000009: "removed" }) }, "reconcile");
+
+    expect(await video("vid00000009")).toMatchObject({ availability: "unavailable", unavailableReason: "removed", flaggedAt: clock });
+  });
+});
+
+describe("runs", () => {
+  it("are recorded with their counts", async () => {
+    const { runId } = await run({ feed: feed([feedVideo("vid00000001")]) });
+
+    const [row] = await db().select().from(ingestRuns).where(eq(ingestRuns.id, runId));
+    expect(row).toMatchObject({
+      kind: "sync",
+      trigger: "manual",
+      status: "succeeded",
+      counts: { checked: 1, available: 0, unavailable: 1, sections: 3 },
+      error: null,
+    });
+    expect(row?.finishedAt).toBeInstanceOf(Date);
+  });
+
+  it("run one at a time, and a run abandoned hours ago does not block the next", async () => {
+    const store = ingestStore();
+    await store.startRun({ kind: "sync", trigger: "manual", triggeredBy: "subham" });
+
+    await expect(store.startRun({ kind: "reconcile", trigger: "nightly", triggeredBy: null })).rejects.toBeInstanceOf(
+      IngestRunActiveError,
+    );
+
+    await db().update(ingestRuns).set({ startedAt: new Date(Date.now() - 3 * 60 * 60 * 1000) });
+    await store.startRun({ kind: "reconcile", trigger: "nightly", triggeredBy: null });
+    const runs = await db().select({ status: ingestRuns.status, error: ingestRuns.error }).from(ingestRuns).orderBy(ingestRuns.startedAt);
+    expect(runs).toEqual([
+      { status: "failed", error: "Abandoned: still running after 2 hours" },
+      { status: "running", error: null },
+    ]);
+  });
+
+  it("record a failure", async () => {
+    const broken = { getChannel: async () => Promise.reject(new Error("feed down")) } as unknown as YouTubeFeed;
+
+    await expect(run({ feed: broken })).rejects.toThrow("feed down");
+
+    expect(await db().select({ status: ingestRuns.status, error: ingestRuns.error }).from(ingestRuns)).toEqual([
+      { status: "failed", error: "feed down" },
+    ]);
+  });
+});

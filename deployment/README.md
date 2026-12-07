@@ -184,7 +184,8 @@ disk (k3s `local-path`).
 - **Rotating a password:** the Secrets are read on first start only, so a
   new password goes into Postgres and the Secret together (`SETUP.md`,
   "Rotating a database password"), then the api restarts to pick it up.
-- **Network:** a `NetworkPolicy` lets only the api's pods connect. k3s
+- **Network:** a `NetworkPolicy` lets only the api's pods and the nightly
+  ingest's connect. k3s
   applies it a few seconds after a pod starts, so the api must retry its
   first connection rather than exit.
 - **Resources:** requests 100m CPU / 256 Mi, limit 1 Gi memory.
@@ -193,6 +194,23 @@ disk (k3s `local-path`).
 
 The volume outlives the pod and Argo CD syncs: deleting the StatefulSet keeps
 the data. Deleting the PVC (or the namespace) deletes it.
+
+## YouTube ingest
+
+`ingest/cronjob.yaml` runs the api image as `node dist/scripts/ingest.js
+reconcile --nightly` at 21:30 UTC (03:00 IST): it brings the channel's videos
+and their chapter sections up to date and flags videos that can no longer
+play (`apps/api/src/ingest`). Each run is a row in `ingest_runs`, with its
+counts or its error; a second run while one is running is refused.
+
+- **Source:** the channel's public RSS feed (its newest 15 videos), each
+  checked with oEmbed. The YouTube Data API is never used, so no key or
+  Secret is involved. Videos older than the feed keep their state unless
+  oEmbed reports them gone (vision.md).
+- **Login:** the api's own, `asklog` (rows only). Its pods carry their own
+  label, `app: asklog-lms-ingest`, so the api's Service never routes to them.
+- **Run it now:** `kubectl -n asklog-lms create job --from=cronjob/asklog-lms-ingest ingest-now`,
+  then `kubectl -n asklog-lms logs job/ingest-now`.
 
 ## Routing and TLS
 

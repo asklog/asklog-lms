@@ -1,0 +1,75 @@
+# The nightly YouTube ingest (apps/api/src/scripts/ingest.ts): a reconcile
+# run that brings the channel's videos and chapter sections up to date and
+# flags videos that can no longer play. Each run is recorded in ingest_runs.
+#
+# It reads the channel's public RSS feed and oEmbed only; no key or Secret.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: asklog-lms-ingest
+  labels:
+    app: asklog-lms-ingest
+spec:
+  # 21:30 UTC = 03:00 IST, after the evening's stream has ended.
+  schedule: "30 21 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      # One retry, then the Job stays failed in history (the run's row says why).
+      backoffLimit: 1
+      activeDeadlineSeconds: 900
+      template:
+        metadata:
+          labels:
+            # Its own label, so the api's Service never routes to it; the
+            # database's NetworkPolicy admits it by this label.
+            app: asklog-lms-ingest
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: ingest
+              # The api image; pinned to a digest on the `deploy` branch with it.
+              image: ghcr.io/asklog/asklog-lms-api
+              command: ["node", "dist/scripts/ingest.js", "reconcile", "--nightly"]
+              env:
+                - name: NODE_ENV
+                  value: production
+                - name: PGHOST
+                  value: asklog-lms-postgres
+                - name: PGPORT
+                  value: "5432"
+                - name: PGDATABASE
+                  value: asklog
+                # The api's login: reads and writes rows, nothing more.
+                - name: PGUSER
+                  value: asklog
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: asklog-lms-postgres-app
+                      key: password
+                - name: YOUTUBE_CHANNEL_ID
+                  # youtube.com/@asklogai
+                  value: UCuSGmiNKS2yBPbCWfh3SG3w
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 96Mi
+                limits:
+                  memory: 256Mi
+              securityContext:
+                runAsUser: 1000
+                runAsGroup: 1000
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
