@@ -31,3 +31,6 @@ next-env.d.ts
 
 # The api's local Postgres (apps/api/scripts/db.sh).
 /apps/api/.pgdata/
+
+# Agents' answers kept by `pnpm topics propose` (apps/api/src/scripts/topics.ts).
+/apps/api/.topics/

@@ -296,6 +296,19 @@ function count(counts: IngestCounts, status: Availability): void {
   else counts.unavailable++;
 }
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+/**
+ * The root cause's message. A failed query's own message repeats the SQL and
+ * every parameter (whole video descriptions), so its cause is what is kept.
+ */
+export function errorMessage(error: unknown): string {
+  let root = error;
+  while (root instanceof Error && root.cause instanceof Error) root = root.cause;
+  if (!(root instanceof Error)) return String(root);
+  if (root.message) return root.message;
+  // A connection refused on every address (IPv6 and IPv4) is an
+  // AggregateError with no message of its own.
+  if (root instanceof AggregateError && root.errors.length > 0) {
+    return [...new Set(root.errors.map(errorMessage))].join("; ");
+  }
+  return (root as { code?: string }).code ?? root.name;
 }

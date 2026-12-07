@@ -1,0 +1,230 @@
+/**
+ * Topic proposals (vision.md, step 4 "Enrich"): an agent reads sections that
+ * have no topics yet and proposes topics for each, which the streamer then
+ * approves or rejects in the admin. In v1 the streamer runs the agent by hand
+ * on his own Claude or Codex subscription (src/scripts/topics.ts); its input
+ * and output are files, so the step can become an automated job later
+ * without changing anything here.
+ *
+ * Everything an agent proposes lands as `proposed`; nothing it writes is
+ * visible to viewers until approved.
+ */
+import { and, asc, eq, inArray, ne, notExists } from "drizzle-orm";
+import { z } from "zod";
+import { db as sharedDb, type Db } from "../db/client.js";
+import { categories, sections, sectionTopics, topics, videos } from "../db/schema.js";
+
+const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+
+/** What the agent reads: the taxonomy so far and the sections to tag. */
+export interface ProposalInput {
+  instructions: string;
+  categories: { slug: string; name: string }[];
+  topics: { slug: string; name: string; category: string | null; status: string; aliases: string[] }[];
+  sections: {
+    sectionId: string;
+    video: { title: string; publishedAt: string | null };
+    startSeconds: number;
+    endSeconds: number | null;
+    title: string;
+    summary: string | null;
+  }[];
+}
+
+/** What the agent writes back. */
+export const proposalFile = z.object({
+  topics: z
+    .array(
+      z.object({
+        slug: z.string().regex(SLUG).max(80),
+        name: z.string().trim().min(1).max(80),
+        category: z.string().regex(SLUG).nullable(),
+        description: z.string().trim().max(500).nullable(),
+        aliases: z.array(z.string().trim().min(1).max(80)).max(10),
+      }),
+    )
+    .max(200),
+  sections: z
+    .array(
+      z.object({
+        sectionId: z.uuid(),
+        topics: z.array(z.string().regex(SLUG)).min(1).max(5),
+        note: z.string().trim().max(500).nullable(),
+      }),
+    )
+    .max(500),
+});
+export type ProposalFile = z.infer<typeof proposalFile>;
+
+export const INSTRUCTIONS = `You tag sections of live-coding streams with topics, for a learning site where people search a topic and land on the minute it is taught.
+
+Read the JSON input: "sections" are spans of streams (title, and a summary when there is one), "topics" and "categories" are the taxonomy so far.
+
+For each section, choose 1 to 5 topics it actually teaches or builds with, most specific first: a tool, library, service or technique (for example "argo-cd", "postgres-connection-pooling", "nextjs-app-router"), not a broad area ("devops") and not the stream's general theme. Reuse an existing topic whenever one fits, by its slug; a topic with status "rejected" was turned down, so never use it. Leave out a section you cannot tag with confidence rather than guess.
+
+Propose a new topic only when nothing existing fits: a lower-case hyphenated slug, its usual name ("Argo CD"), the slug of an existing category or null, a one-sentence description, and other names people search it by as aliases.
+
+Answer with one JSON object and nothing else:
+{"topics": [{"slug": "...", "name": "...", "category": "..." or null, "description": "..." or null, "aliases": ["..."]}],
+ "sections": [{"sectionId": "...", "topics": ["slug", "..."], "note": "why, in a few words" or null}]}
+"topics" lists only the new topics you propose.`;
+
+/** The sections that have no topics yet, with what an agent needs to tag them. */
+export async function proposalInput(options: { limit: number }, database: Db = sharedDb()): Promise<ProposalInput> {
+  const [categoryRows, topicRows, sectionRows] = await Promise.all([
+    database.select({ slug: categories.slug, name: categories.name }).from(categories).orderBy(asc(categories.position)),
+    database
+      .select({ slug: topics.slug, name: topics.name, category: categories.slug, status: topics.status, aliases: topics.aliases })
+      .from(topics)
+      .leftJoin(categories, eq(categories.id, topics.categoryId))
+      .orderBy(asc(topics.slug)),
+    database
+      .select({
+        sectionId: sections.id,
+        videoTitle: videos.title,
+        publishedAt: videos.publishedAt,
+        startSeconds: sections.startSeconds,
+        endSeconds: sections.endSeconds,
+        title: sections.title,
+        summary: sections.summary,
+      })
+      .from(sections)
+      .innerJoin(videos, eq(videos.id, sections.videoId))
+      .where(
+        and(
+          ne(sections.status, "rejected"),
+          eq(videos.availability, "available"),
+          eq(videos.excluded, false),
+          notExists(database.select().from(sectionTopics).where(eq(sectionTopics.sectionId, sections.id))),
+        ),
+      )
+      .orderBy(asc(videos.publishedAt), asc(sections.startSeconds))
+      .limit(options.limit),
+  ]);
+  return {
+    instructions: INSTRUCTIONS,
+    categories: categoryRows,
+    topics: topicRows,
+    sections: sectionRows.map(({ videoTitle, publishedAt, ...s }) => ({
+      ...s,
+      video: { title: videoTitle, publishedAt: publishedAt?.toISOString() ?? null },
+    })),
+  };
+}
+
+export interface ImportResult {
+  topicsAdded: number;
+  tagsAdded: number;
+  /** Proposals left out or changed, each with why. */
+  notes: string[];
+}
+
+/**
+ * Records an agent's proposals as `proposed`, by `proposedBy` (the agent,
+ * "claude" or "codex") in run `sourceRun`. Idempotent: an existing topic is
+ * reused by slug and never changed, and a section's existing tag is kept.
+ * Rejected topics, unknown sections and unknown topics are skipped, not
+ * guessed at.
+ */
+export async function importProposals(
+  file: ProposalFile,
+  by: { proposedBy: string; sourceRun: string },
+  database: Db = sharedDb(),
+): Promise<ImportResult> {
+  return database.transaction(async (tx) => {
+    const result: ImportResult = { topicsAdded: 0, tagsAdded: 0, notes: [] };
+    const now = new Date();
+
+    const categoryIds = new Map(
+      (await tx.select({ id: categories.id, slug: categories.slug }).from(categories)).map((c) => [c.slug, c.id]),
+    );
+    for (const topic of file.topics) {
+      const categoryId = topic.category === null ? null : (categoryIds.get(topic.category) ?? null);
+      if (topic.category !== null && categoryId === null) {
+        result.notes.push(`topic ${topic.slug}: unknown category ${topic.category}, proposed without one`);
+      }
+      const added = await tx
+        .insert(topics)
+        .values({
+          slug: topic.slug,
+          name: topic.name,
+          description: topic.description,
+          categoryId,
+          aliases: topic.aliases,
+          status: "proposed",
+          proposedBy: by.proposedBy,
+          proposedAt: now,
+          sourceRun: by.sourceRun,
+        })
+        .onConflictDoNothing({ target: topics.slug })
+        .returning({ id: topics.id });
+      result.topicsAdded += added.length;
+    }
+
+    const slugs = [...new Set(file.sections.flatMap((s) => s.topics))];
+    const topicBySlug = new Map(
+      slugs.length === 0
+        ? []
+        : (await tx.select({ id: topics.id, slug: topics.slug, status: topics.status }).from(topics).where(inArray(topics.slug, slugs))).map(
+            (t) => [t.slug, t],
+          ),
+    );
+    const sectionIds = file.sections.map((s) => s.sectionId);
+    const known = new Set(
+      sectionIds.length === 0
+        ? []
+        : (await tx.select({ id: sections.id }).from(sections).where(inArray(sections.id, sectionIds))).map((s) => s.id),
+    );
+
+    for (const proposal of file.sections) {
+      if (!known.has(proposal.sectionId)) {
+        result.notes.push(`section ${proposal.sectionId}: not found`);
+        continue;
+      }
+      for (const slug of proposal.topics) {
+        const topic = topicBySlug.get(slug);
+        if (!topic) {
+          result.notes.push(`section ${proposal.sectionId}: unknown topic ${slug}`);
+          continue;
+        }
+        if (topic.status === "rejected") {
+          result.notes.push(`section ${proposal.sectionId}: topic ${slug} was rejected`);
+          continue;
+        }
+        const added = await tx
+          .insert(sectionTopics)
+          .values({
+            sectionId: proposal.sectionId,
+            topicId: topic.id,
+            status: "proposed",
+            proposedBy: by.proposedBy,
+            proposedAt: now,
+            note: proposal.note,
+          })
+          .onConflictDoNothing()
+          .returning({ topicId: sectionTopics.topicId });
+        result.tagsAdded += added.length;
+      }
+    }
+    return result;
+  });
+}
+
+/**
+ * The proposal in an agent's answer: the JSON object it was asked for,
+ * allowing for a code fence or a sentence around it.
+ */
+export function parseProposal(answer: string): ProposalFile {
+  const start = answer.indexOf("{");
+  const end = answer.lastIndexOf("}");
+  if (start === -1 || end < start) throw new Error("The agent's answer has no JSON object");
+  let json: unknown;
+  try {
+    json = JSON.parse(answer.slice(start, end + 1));
+  } catch (error) {
+    throw new Error("The agent's answer is not valid JSON", { cause: error });
+  }
+  const parsed = proposalFile.safeParse(json);
+  if (!parsed.success) throw new Error(`The agent's proposal does not fit the format:\n${z.prettifyError(parsed.error)}`);
+  return parsed.data;
+}
