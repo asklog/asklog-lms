@@ -2,7 +2,7 @@
  * Topic proposals (vision.md, step 4 "Enrich"): an agent reads sections that
  * have no topics yet and proposes topics for each, which the streamer then
  * approves or rejects in the admin. In v1 the streamer runs the agent by hand
- * on his own Claude or Codex subscription (src/scripts/topics.ts); its input
+ * on their own Claude or Codex subscription (src/scripts/topics.ts); its input
  * and output are files, so the step can become an automated job later
  * without changing anything here.
  *
