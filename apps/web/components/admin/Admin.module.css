@@ -1,7 +1,7 @@
 /* The streamer's admin: dense lists of things to decide on, on the site's tokens. */
 
 .page {
-  padding-block: 32px 96px;
+  padding-block: 32px 64px;
 }
 
 .head {
@@ -16,7 +16,6 @@
 .nav {
   display: flex;
   gap: 4px;
-  /* One row of tabs on a phone, scrolled sideways rather than wrapped. */
   overflow-x: auto;
   scrollbar-width: none;
   margin-bottom: 32px;
@@ -333,6 +332,12 @@ textarea.input {
   object-fit: cover;
 }
 
+span.thumb {
+  display: grid;
+  place-items: center;
+  color: white;
+}
+
 .videoRow {
   display: grid;
   grid-template-columns: 96px minmax(0, 1fr);
@@ -363,5 +368,55 @@ textarea.input {
   .lesson > :last-child,
   .row > :last-child {
     justify-self: start;
+  }
+}
+
+.grid2,
+.controls {
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  border: 0;
+}
+
+.lesson select {
+  max-width: 10rem;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 720px) {
+  .nav {
+    justify-content: space-between;
+  }
+
+  .navLink {
+    padding-inline: 4px;
+    font-size: 14px;
+  }
+
+  .iconButton {
+    width: var(--hit);
+    height: var(--hit);
+  }
+
+  .lesson select {
+    max-width: 7rem;
+  }
+
+  .toolbar[role="group"] > button {
+    padding-inline: 8px;
+    justify-content: center;
+  }
+
+  .moduleHead .input {
+    flex-basis: 100%;
+  }
+
+  .moduleHead button:last-child {
+    margin-left: auto;
+  }
+
+  .input {
+    font-size: 16px;
   }
 }
