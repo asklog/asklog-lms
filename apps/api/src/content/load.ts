@@ -363,7 +363,8 @@ async function topicsNamed(tx: Tx, refs: TopicRef[], counts: LoadCounts, now: Da
         const promoted = await tx
           .update(topics)
           .set({
-            ...(ref.bySlug && { name: ref.name }),
+            name: ref.name,
+            slug: ref.bySlug ? ref.slug : await freeSlug(tx, ref.slug, live.id),
             description: ref.description,
             aliases: [],
             categoryId: null,
@@ -415,7 +416,7 @@ async function topicTags(tx: Tx, sectionId: string, topicIds: string[], counts: 
       await tx
         .update(sectionTopics)
         .set({ status: "approved", updatedAt: now })
-        .where(and(eq(sectionTopics.sectionId, sectionId), eq(sectionTopics.topicId, topicId)));
+        .where(and(eq(sectionTopics.sectionId, sectionId), eq(sectionTopics.topicId, topicId), eq(sectionTopics.status, "proposed")));
     }
   }
   const wanted = new Set(topicIds);
@@ -457,12 +458,12 @@ export function slugify(name: string): string {
   return slug || "topic";
 }
 
-/** `slug`, or `slug-2`, `slug-3`, ... when it is taken. */
-async function freeSlug(tx: Tx, slug: string): Promise<string> {
+/** A proposed topic being promoted can reuse its own slug if the reviewed name yields it. */
+async function freeSlug(tx: Tx, slug: string, promotingId?: string): Promise<string> {
   const taken = new Set(
-    (await tx.select({ slug: topics.slug }).from(topics).where(sql`${topics.slug} = ${slug} or ${topics.slug} like ${`${slug}-%`}`)).map(
-      (row) => row.slug,
-    ),
+    (await tx.select({ id: topics.id, slug: topics.slug }).from(topics).where(sql`${topics.slug} = ${slug} or ${topics.slug} like ${`${slug}-%`}`))
+      .filter((row) => row.id !== promotingId)
+      .map((row) => row.slug),
   );
   if (!taken.has(slug)) return slug;
   for (let n = 2; ; n++) if (!taken.has(`${slug}-${n}`)) return `${slug}-${n}`;

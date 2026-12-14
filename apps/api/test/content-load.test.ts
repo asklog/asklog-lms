@@ -374,7 +374,8 @@ describe("loadStreamContent", () => {
 
     expect(counts).toMatchObject({ topicsAdded: 0, topicsApproved: 1, topicTagsAdded: 1 });
     const [row] = await sectionRows("aaaaaaaaaa5");
-    expect(await tagsOf(row!.id)).toEqual([{ name: "Helm X", status: "approved" }]);
+    expect(await tagsOf(row!.id)).toEqual([{ name: "helm x", status: "approved" }]);
+    expect((await db().select().from(topics).where(eq(topics.slug, "helm-x")))[0]).toMatchObject({ name: "helm x", status: "approved" });
   });
 
   it("replaces an unreviewed chapter section at the same start", async () => {

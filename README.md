@@ -78,7 +78,9 @@ pnpm --filter @asklog-lms/api topics import .topics-answer.json --by codex
 
 To continue even when the agent skips an entire batch, pass `--after CURSOR` to the next `propose` or `export` command. Use the cursor printed by `propose` or the exported JSON's `nextCursor`. A null cursor means the last batch was reached. Omit `--after` to revisit skipped sections from the beginning.
 
-Import checks section eligibility again and skips sections that already have any tag. It keeps existing topics, skips rejected topics and reports naming conflicts. New topics and tags stay private pending review. If a reviewed content file promotes a proposed topic, the loader uses the reviewed name and description and clears generated aliases and category assignments.
+Each answer must copy the exported `sectionId` and `revision` together. Re-export older batches that lack revisions. Both workflows recheck the section under lock and skip it if its content changed, it already has a tag or it is no longer eligible. A rewritten section remains available for a fresh export.
+
+Import keeps existing topics, skips rejected topics and reports naming conflicts. New topics and tags stay private pending review. When reviewed content promotes a topic, the loader uses the reviewed name and description and clears generated aliases and category assignments. A display name alone gets a slug derived from that spelling, with a numeric suffix if needed.
 
 ## Commit convention
 

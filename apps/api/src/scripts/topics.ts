@@ -86,9 +86,9 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     await writeFile(saved, answer, { flag: "wx", mode: 0o600 });
     const proposal = parseProposal(answer);
     console.log(`[topics] ${agent} proposed ${proposal.topics.length} new topics for ${proposal.sections.length} sections; answer kept in ${saved}`);
-    const exported = new Set(input.sections.map((s) => s.sectionId));
-    if (proposal.sections.some((s) => !exported.has(s.sectionId))) {
-      throw new Error("The agent included a section outside this export");
+    const exported = new Map(input.sections.map((s) => [s.sectionId, s.revision]));
+    if (proposal.sections.some((s) => exported.get(s.sectionId) !== s.revision)) {
+      throw new Error("The agent included a section or revision outside this export");
     }
     if (!values["dry-run"]) report(await importProposals(proposal, { proposedBy: agent, sourceRun: run }));
     if (nextCursor) console.log(`[topics] continue with --after ${nextCursor}`);

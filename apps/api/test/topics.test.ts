@@ -9,10 +9,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { getTopic } from "../src/catalog/read.js";
+import { getTopic, listTopics } from "../src/catalog/read.js";
 import { emptyCounts, loadStreamContent } from "../src/content/load.js";
-import { db } from "../src/db/client.js";
+import { db, type Db } from "../src/db/client.js";
 import { categories, channels, sections, sectionTopics, topics, videos } from "../src/db/schema.js";
+import { updateTopicSection } from "../src/functions/admin/topics.js";
 import { main } from "../src/scripts/topics.js";
 import { importProposals, parseProposal, proposalInput, type ProposalFile, type ProposalInput } from "../src/topics/proposals.js";
 import { useTestDatabase } from "./helpers/database.js";
@@ -20,6 +21,7 @@ import { useTestDatabase } from "./helpers/database.js";
 useTestDatabase();
 
 let ids: { k3s: string; argo: string; hidden: string; rejected: string };
+let revisions: Map<string, string>;
 
 beforeEach(async () => {
   for (const table of [sectionTopics, topics, categories, sections, videos, channels]) await db().delete(table);
@@ -54,6 +56,8 @@ beforeEach(async () => {
     hidden: await section(gone.id, 0, "Gone"),
   };
   await db().insert(categories).values({ slug: "devops", name: "DevOps" });
+  const input = await proposalInput({ limit: 10 });
+  revisions = new Map(input.sections.map((s) => [s.sectionId, s.revision]));
 });
 
 describe("the agent's input", () => {
@@ -70,7 +74,7 @@ describe("the agent's input", () => {
     expect(input.instructions).toContain('"sections"');
 
     // A section with any tag, even only proposed, is not asked about again.
-    await importProposals(proposal({ sections: [{ sectionId: ids.k3s, topics: ["k3s"], note: null }] }), by);
+    await importProposals(proposal({ sections: [proposedTag(ids.k3s, ["k3s"])] }), by);
     expect((await proposalInput({ limit: 10 })).sections.map((s) => s.sectionId)).toEqual([ids.argo]);
     expect((await proposalInput({ limit: 1 })).sections).toHaveLength(1);
   });
@@ -92,28 +96,75 @@ describe("the agent's input", () => {
 const by = { proposedBy: "claude", sourceRun: "claude-test" };
 const proposal = (file: Partial<ProposalFile>): ProposalFile => ({ topics: [], sections: [], ...file });
 
+function proposedTag(sectionId: string, topics: string[], note: string | null = null) {
+  return { sectionId, revision: revisions.get(sectionId) ?? "0".repeat(32), topics, note };
+}
+
 function suggest(slug: string): ProposalFile {
   return {
     topics: [{ slug, name: `Generated ${slug}`, category: "devops", description: "Unreviewed", aliases: ["generated alias"] }],
-    sections: [{ sectionId: ids.k3s, topics: [slug], note: null }],
+    sections: [proposedTag(ids.k3s, [slug])],
   };
 }
 
-function loadReviewed(slug: string, entry?: { name: string; description: string }) {
-  return loadStreamContent(db(), {
+function loadReviewed(slug: string | null, entry?: { name: string; description: string }, database: Db = db()) {
+  return loadStreamContent(database, {
     video: {
-      externalId: "vid00000001", title: "Stream", kind: "live", publishedAt: "2026-12-01T18:00:00Z",
+      externalId: "vid00000001", title: "Stream vid00000001", kind: "live", publishedAt: "2026-12-01T18:00:00Z",
       durationSeconds: 3600, description: "", thumbnailUrl: null,
     },
-    sections: [{ startSeconds: 0, endSeconds: 600, title: "Installing k3s", summary: null, transcript: null, topics: [slug] }],
+    sections: [{
+      startSeconds: 0, endSeconds: slug ? 600 : 240, title: slug ? "Installing k3s" : "Postgres VACUUM",
+      summary: null, transcript: null, topics: slug ? [slug] : [],
+    }],
   }, emptyCounts(), {
     channel: { externalId: "UCchannel", title: "Asklog", handle: null },
     check: "public",
-    catalog: entry && { topics: { [slug]: entry } },
+    catalog: entry && slug ? { topics: { [slug]: entry } } : undefined,
   });
 }
 
+async function waitForBlockedWriter(tx: Db) {
+  await vi.waitFor(async () => {
+    const waiting = await tx.execute(sql`
+      select 1 from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))
+    `);
+    expect(waiting.length).toBeGreaterThan(0);
+  }, { timeout: 5000 });
+}
+
 describe("importing proposals", () => {
+  it.each(["helm-x", "helm-x-2"])("publishes the reviewed display name with a safe slug %s", async (slug) => {
+    if (slug === "helm-x-2") {
+      await db().insert(topics).values({ name: "Unrelated", slug: "helm-x", status: "rejected" });
+    }
+    const file = suggest("unreviewed-url");
+    file.topics[0]!.name = "hELM x";
+    await importProposals(file, by);
+    await loadReviewed("Helm X");
+    const page = { limit: 10, offset: 0 };
+    expect.soft((await listTopics()).topics).toMatchObject([{ name: "Helm X", slug, sectionCount: 1 }]);
+    await expect.soft(getTopic({ ...page, slug: "unreviewed-url" })).rejects.toThrow("No such topic");
+    expect(await getTopic({ ...page, slug })).toMatchObject({
+      topic: { name: "Helm X", slug, aliases: [], description: null, category: null },
+      stats: { sections: 1 },
+    });
+  });
+
+  it("preserves a tag rejection committed while the loader is waiting to promote it", async () => {
+    const [topic] = await db().insert(topics).values({ slug: "helm-x", name: "Helm X", status: "approved" }).returning();
+    await importProposals(suggest("helm-x"), by);
+    const { loading } = await db().transaction(async (tx) => {
+      await updateTopicSection(tx, topic!.id, ids.k3s, "rejected");
+      const loading = loadReviewed("helm-x");
+      await waitForBlockedWriter(tx);
+      return { loading };
+    });
+    await loading;
+    expect.soft(await db().select().from(sectionTopics)).toMatchObject([{ status: "rejected" }]);
+    expect(await getTopic({ slug: "helm-x", limit: 10, offset: 0 })).toMatchObject({ sections: [], stats: { sections: 0 } });
+  });
+
   it.each([
     { entry: { name: "Helm X Charts", description: "Reviewed copy" } },
     { entry: undefined },
@@ -136,18 +187,28 @@ describe("importing proposals", () => {
     expect(await db().select().from(sectionTopics)).toMatchObject([{ sectionId: ids.k3s, status: "approved" }]);
   });
 
+  it("skips only the changed section in a mixed batch, even when updatedAt is unchanged", async () => {
+    const file = suggest("k3s");
+    file.topics.push(...suggest("argo-cd").topics);
+    file.sections.push(proposedTag(ids.argo, ["argo-cd"]));
+    await db().update(sections).set({ summary: "This section now covers something else." }).where(eq(sections.id, ids.k3s));
+
+    expect(await importProposals(file, by)).toEqual({
+      topicsAdded: 1,
+      tagsAdded: 1,
+      notes: [`section ${ids.k3s}: changed since export, export it again`],
+    });
+    expect(await db().select().from(topics)).toMatchObject([{ slug: "argo-cd" }]);
+    expect(await db().select().from(sectionTopics)).toMatchObject([{ sectionId: ids.argo }]);
+  });
+
   it("allows only one competing reply to create a topic and tag for a section", async () => {
     // Keep the first import uncommitted until the other connection actually
     // waits for it. The second must read the tags after that wait.
     const { second } = await db().transaction(async (tx) => {
       expect(await importProposals(suggest("first"), by, tx)).toMatchObject({ topicsAdded: 1, tagsAdded: 1 });
       const second = importProposals(suggest("second"), by);
-      await vi.waitFor(async () => {
-        const waiting = await tx.execute(sql`
-          select 1 from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))
-        `);
-        expect(waiting.length).toBeGreaterThan(0);
-      }, { timeout: 5000 });
+      await waitForBlockedWriter(tx);
       return { second };
     });
     expect(await second).toMatchObject({ topicsAdded: 0, tagsAdded: 0 });
@@ -162,8 +223,8 @@ describe("importing proposals", () => {
         { slug: "k3s", name: "k3s", category: null, description: null, aliases: [] },
       ],
       sections: [
-        { sectionId: ids.argo, topics: ["argo-cd", "k3s"], note: "syncs an app to k3s" },
-        { sectionId: ids.k3s, topics: ["k3s"], note: null },
+        proposedTag(ids.argo, ["argo-cd", "k3s"], "syncs an app to k3s"),
+        proposedTag(ids.k3s, ["k3s"]),
       ],
     });
 
@@ -185,7 +246,7 @@ describe("importing proposals", () => {
         { slug: "argo-cd", name: "ARGO cd", category: null, description: null, aliases: [] },
         { slug: "k3s", name: "K3s", category: null, description: null, aliases: [] },
       ],
-      sections: [{ sectionId: ids.argo, topics: ["argo-cd", "k3s"], note: null }],
+      sections: [proposedTag(ids.argo, ["argo-cd", "k3s"])],
     }, by);
     expect(result).toMatchObject({ topicsAdded: 1, tagsAdded: 1 });
     expect(result.notes[0]).toContain("name already used");
@@ -197,7 +258,7 @@ describe("importing proposals", () => {
   it("rechecks eligibility on import and drops orphaned topics", async () => {
     const file = {
       topics: [{ slug: "k3s", name: "k3s", category: null, description: null, aliases: [] }],
-      sections: Object.values(ids).map((sectionId) => ({ sectionId, topics: ["k3s"], note: null })),
+      sections: Object.values(ids).map((sectionId) => proposedTag(sectionId, ["k3s"])),
     };
     await db().update(videos).set({ playbackConfirmedAt: null, playbackConfirmedBy: null });
     expect((await proposalInput({ limit: 10 })).sections).toEqual([]);
@@ -220,8 +281,8 @@ describe("importing proposals", () => {
       proposal({
         topics: [{ slug: "k3s", name: "K3S", category: "nope", description: "renamed", aliases: [] }],
         sections: [
-          { sectionId: ids.k3s, topics: ["k3s", "giveaways", "made-up"], note: null },
-          { sectionId: "00000000-0000-4000-8000-000000000000", topics: ["k3s"], note: null },
+          proposedTag(ids.k3s, ["k3s", "giveaways", "made-up"]),
+          { sectionId: "00000000-0000-4000-8000-000000000000", revision: "0".repeat(32), topics: ["k3s"], note: null },
         ],
       }),
       by,
@@ -242,7 +303,7 @@ describe("importing proposals", () => {
 });
 
 describe("reading an agent's answer", () => {
-  const answer = JSON.stringify(proposal({ sections: [{ sectionId: "00000000-0000-4000-8000-000000000000", topics: ["k3s"], note: null }] }));
+  const answer = JSON.stringify(proposal({ sections: [{ sectionId: "00000000-0000-4000-8000-000000000000", revision: "0".repeat(32), topics: ["k3s"], note: null }] }));
 
   it("finds the JSON object around a fence or a sentence", () => {
     expect(parseProposal(`Here you go:\n\`\`\`json\n${answer}\n\`\`\``).sections).toHaveLength(1);
@@ -250,6 +311,8 @@ describe("reading an agent's answer", () => {
 
   it("refuses anything that does not fit the format", () => {
     expect(() => parseProposal("I could not tag these.")).toThrow("no JSON object");
+    const legacy = { sectionId: ids.k3s, topics: ["k3s"], note: null };
+    expect(() => parseProposal(JSON.stringify({ topics: [], sections: [legacy] }))).toThrow("revision");
     expect(() => parseProposal("{not json}")).toThrow("not valid JSON");
     expect(() => parseProposal(JSON.stringify({ topics: [], sections: [{ sectionId: "x", topics: ["Not A Slug"], note: null }] }))).toThrow(
       "does not fit the format",
@@ -258,6 +321,23 @@ describe("reading an agent's answer", () => {
 });
 
 describe("topics script", () => {
+  it("skips a manual reply after the exported section was rewritten in place", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "asklog-export-"));
+    const file = join(dir, "batch.json");
+    try {
+      expect(await main(["export", "--limit", "1", "--out", file])).toBe(0);
+      const input: ProposalInput = JSON.parse(await readFile(file, "utf8"));
+      expect(input.sections[0]).toMatchObject({ sectionId: ids.k3s, title: "Installing k3s" });
+      const reply = suggest("k3s");
+      await writeFile(file, JSON.stringify({ ...reply, sections: [{ ...reply.sections[0], revision: input.sections[0]!.revision }] }));
+      await loadReviewed(null);
+      expect(await main(["import", file, "--by", "test"])).toBe(0);
+      await expectRewriteQueued();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("continues past an omitted section and can retry it from the beginning", async () => {
     const dir = await mkdtemp(join(tmpdir(), "asklog-export-"));
     const file = join(dir, "batch.json");
@@ -291,7 +371,47 @@ describe("topics script", () => {
   );
 });
 
+async function expectRewriteQueued() {
+  expect.soft(await db().select().from(topics)).toEqual([]);
+  expect.soft(await db().select().from(sectionTopics)).toEqual([]);
+  expect((await proposalInput({ limit: 1 })).sections[0]).toMatchObject({ sectionId: ids.k3s, title: "Postgres VACUUM", endSeconds: 240 });
+}
+
 describe("topics propose", () => {
+  it("rechecks an automated reply after waiting for an in-place rewrite to commit", async () => {
+    const bin = await mkdtemp(join(tmpdir(), "asklog-agent-"));
+    await writeFile(join(bin, "claude"), `#!/usr/bin/env node
+let input = "";
+process.stdin.on("data", (c) => (input += c)).on("end", () => {
+  const { sections } = JSON.parse(input.slice(input.indexOf("Input:") + 6));
+  if (sections[0].title !== "Installing k3s") process.exit(2);
+  console.log(JSON.stringify({
+    topics: [{ slug: "k3s", name: "K3s", category: null, description: null, aliases: [] }],
+    sections: [{ sectionId: sections[0].sectionId, revision: sections[0].revision, topics: ["k3s"], note: null }]
+  }));
+});
+`, { mode: 0o755 });
+    const path = process.env.PATH;
+    const cwd = process.cwd();
+    process.env.PATH = `${bin}:${path}`;
+    process.chdir(bin);
+    try {
+      // Export still sees the old section. Import must wait for the new one.
+      const { run } = await db().transaction(async (tx) => {
+        await loadReviewed(null, undefined, tx);
+        const run = main(["propose", "--agent", "claude", "--limit", "1"]);
+        await waitForBlockedWriter(tx);
+        return { run };
+      });
+      expect(await run).toBe(0);
+      await expectRewriteQueued();
+    } finally {
+      process.chdir(cwd);
+      process.env.PATH = path;
+      await rm(bin, { recursive: true, force: true });
+    }
+  });
+
   it.each(["claude", "codex"])("hands the untagged sections to %s and imports only after a dry run", async (agent) => {
     await db().insert(topics).values({ slug: "k3s", name: "k3s", status: "approved" });
     // A local stand-in for each CLI tags every section it receives with k3s.
@@ -303,7 +423,7 @@ if (process.env.DATABASE_URL || process.env.TEST_DATABASE_URL) process.exit(2);
 let input = "";
 process.stdin.on("data", (c) => (input += c)).on("end", () => {
   const { sections } = JSON.parse(input.slice(input.indexOf("Input:") + 6));
-  const tags = sections.map((s) => ({ sectionId: s.sectionId, topics: ["k3s"], note: null }));
+  const tags = sections.map((s) => ({ sectionId: s.sectionId, revision: s.revision, topics: ["k3s"], note: null }));
   const last = process.argv.indexOf("--output-last-message");
   if (last !== -1) {
     if (!process.argv.includes("read-only") || !process.argv.includes("--ignore-user-config")) process.exit(3);
