@@ -1,6 +1,7 @@
 "use client";
 
 import { COURSE_LESSONS_MAX, COURSE_MODULES_MAX, guidedSave, type GuidedDraft, type GuidedStep } from "@asklog-lms/contracts";
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { Icon } from "@/components/ui/Icon";
@@ -11,9 +12,18 @@ import { StepEditor } from "./StepEditor";
 import { Preview } from "./Preview";
 import s from "./Builder.module.css";
 
-export function Editor({ initial, reload }: { initial: Course; reload: () => void }) {
+// Next navigation can unmount the editor without unloading the document.
+// Keep incomplete drafts (including grading keys) in this tab's memory only.
+const localDrafts = new Map<string, { revision: number; draft: GuidedDraft }>();
+
+export function Editor({ adminId, initial, reload }: { adminId: string; initial: Course; reload: () => void }) {
+  const key = JSON.stringify([adminId, initial.slug]);
+  const [restored] = useState(() => {
+    const entry = localDrafts.get(key);
+    return entry?.revision === initial.revision ? entry.draft : undefined;
+  });
   const [course, setCourse] = useState(initial);
-  const [draft, setDraft] = useState(initial.draft);
+  const [draft, setDraft] = useState(restored ?? initial.draft);
   const [selection, select] = useState<Selection>(null);
   const [mode, setMode] = useState<"edit" | "preview" | "publish">("edit");
   const [busy, setBusy] = useState(false);
@@ -37,20 +47,8 @@ export function Editor({ initial, reload }: { initial: Course; reload: () => voi
       event.preventDefault();
       event.returnValue = true;
     }
-    function checkLink(event: MouseEvent) {
-      const link = event.target instanceof Element && event.target.closest("a[href]");
-      if (!link || link.hasAttribute("data-full-navigation") || link.getAttribute("target") === "_blank" || event.ctrlKey || event.metaKey) return;
-      if (!window.confirm("Leave and discard unsaved changes?")) {
-        event.preventDefault();
-        event.stopPropagation();
-      }
-    }
     window.addEventListener("beforeunload", warn);
-    document.addEventListener("click", checkLink, true);
-    return () => {
-      window.removeEventListener("beforeunload", warn);
-      document.removeEventListener("click", checkLink, true);
-    };
+    return () => window.removeEventListener("beforeunload", warn);
   }, [dirty]);
 
   function choose(at: Selection) {
@@ -69,6 +67,7 @@ export function Editor({ initial, reload }: { initial: Course; reload: () => voi
   function change(edit: (copy: GuidedDraft) => void) {
     const copy = structuredClone(draft);
     edit(copy);
+    localDrafts.set(key, { revision: course.revision, draft: copy });
     setDraft(copy);
     if (!conflict) setError("");
   }
@@ -124,6 +123,7 @@ export function Editor({ initial, reload }: { initial: Course; reload: () => voi
       const saved = publish
         ? await adminCall<Course>("guided-publish", { slug, revision })
         : await adminCall<Course>("guided-save", input.data);
+      if (localDrafts.get(key)?.draft === draft) localDrafts.delete(key);
       setCourse(saved);
       setDraft(saved.draft);
       setConflict(false);
@@ -147,7 +147,7 @@ export function Editor({ initial, reload }: { initial: Course; reload: () => voi
     <fieldset disabled={busy} className={s.builder}>
       <div className={s.between}>
         <div>
-          <a data-full-navigation className={s.back} href="/admin/courses?type=guided"><Icon name="chevronLeft" size={15} /> Guided courses</a>
+          <Link className={s.back} href="/admin/courses?type=guided"><Icon name="chevronLeft" size={15} /> Guided courses</Link>
           <h1 className="t-h2">{draft.title || "Untitled course"}</h1>
           <p role="status" className="t-small c-2"><Version course={course} />{dirty && " · Unsaved changes"}</p>
         </div>
@@ -159,10 +159,21 @@ export function Editor({ initial, reload }: { initial: Course; reload: () => voi
         </div>}
         {mode === "preview" && <Button icon="chevronLeft" onClick={() => setMode("edit")}>Back to editor</Button>}
       </div>
+      {restored && dirty && !conflict && <div className={s.between}>
+        <p className="t-small c-2">Restored unsaved changes from this tab.</p>
+        <Button onClick={() => {
+          if (!window.confirm("Discard local edits and load the current draft?")) return;
+          localDrafts.delete(key);
+          reload();
+        }}>Discard changes</Button>
+      </div>}
       {error && <div role="alert" ref={alert} className={s.error}>
         {error}
         {conflict && <Button onClick={() => {
-          if (!dirty || window.confirm("Discard local edits and load the current draft?")) reload();
+          if (!dirty || window.confirm("Discard local edits and load the current draft?")) {
+            localDrafts.delete(key);
+            reload();
+          }
         }}>Reload draft</Button>}
       </div>}
       {mode === "publish" && <section className={s.panel}>

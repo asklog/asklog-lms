@@ -50,7 +50,7 @@ it("builds a module with a reading and checklist, then publishes the saved revis
   call.mockImplementation(async (fn, values) => ({ ...blank, revision: 6, ...(
     fn === "guided-save" ? { draft: (values as Course).draft } : { publishedVersion: 6 }
   ) }));
-  render(<Editor initial={blank} reload={vi.fn()} />);
+  render(<Editor adminId={crypto.randomUUID()} initial={blank} reload={vi.fn()} />);
   await click("+ Add module");
   text("Module title", "Plan");
   await userEvent.selectOptions(screen.getByLabelText("Add step to Plan"), "read");
@@ -79,7 +79,7 @@ it("builds a module with a reading and checklist, then publishes the saved revis
 
 it("requires an explicit gate repair after moving a prerequisite", async () => {
   call.mockResolvedValueOnce({ ...course, revision: 6 });
-  render(<Editor initial={course} reload={vi.fn()} />);
+  render(<Editor adminId={crypto.randomUUID()} initial={course} reload={vi.fn()} />);
   await click(/Prepare/);
   await click(/Move down/);
   await click("Save draft");
@@ -93,7 +93,7 @@ it("requires an explicit gate repair after moving a prerequisite", async () => {
 it("keeps draft edits after a stale save and requires a deliberate reload", async () => {
   call.mockRejectedValue(new AdminError("CONFLICT", "Reload the newer draft before editing."));
   const reload = vi.fn();
-  render(<Editor initial={course} reload={reload} />);
+  render(<Editor adminId={crypto.randomUUID()} initial={course} reload={reload} />);
   text("Course title", "An edit");
   await click("Save draft");
   await screen.findByText(/Reload the newer/);
@@ -107,7 +107,7 @@ it("keeps draft edits after a stale save and requires a deliberate reload", asyn
 });
 
 it("previews locks and quiz retries without making a learner call", async () => {
-  render(<Editor initial={course} reload={vi.fn()} />);
+  render(<Editor adminId={crypto.randomUUID()} initial={course} reload={vi.fn()} />);
   await click("Preview");
   await click(/Locked/);
   expect(screen.getByText("Complete “Prepare” first.")).toBeTruthy();
@@ -135,7 +135,7 @@ it("picks approved sections from paged results and refuses unavailable clips", a
     sections: Array.from({ length: 5 }, () => ({ ...section, id: crypto.randomUUID(), video: { ...section.video, available: false } })),
     page: { offset: 0, limit: 5, hasMore: true },
   }).mockResolvedValueOnce({ sections: [section], page: { offset: 5, limit: 5, hasMore: false } });
-  render(<Editor initial={course} reload={vi.fn()} />);
+  render(<Editor adminId={crypto.randomUUID()} initial={course} reload={vi.fn()} />);
   await userEvent.selectOptions(screen.getByLabelText("Add step to Setup"), "section");
   expect((await screen.findAllByRole("button", { name: /Unavailable/ })).every((b) => b.hasAttribute("disabled"))).toBe(true);
   await click("Next");
@@ -146,7 +146,7 @@ it("picks approved sections from paged results and refuses unavailable clips", a
 
 it("checks the shared byte limit before sending an oversized draft", async () => {
   const steps = Array.from({ length: 11 }, () => ({ ...task, id: crypto.randomUUID(), body: "a".repeat(9600) }));
-  render(<Editor initial={{ ...course, draft: { ...course.draft, modules: [{ title: "Setup", steps }] } }} reload={vi.fn()} />);
+  render(<Editor adminId={crypto.randomUUID()} initial={{ ...course, draft: { ...course.draft, modules: [{ title: "Setup", steps }] } }} reload={vi.fn()} />);
   text("Course title", "Large");
   await click("Save draft");
   expect(screen.getByRole("alert").textContent).toContain("100 KiB");
@@ -174,7 +174,7 @@ it("counts only required steps and keeps partial checklist ticks while exploring
     ...task, kind: "checklist", rule: { method: "checklist", items: [{ label: "Prepared", required: true }] },
   };
   const draft = { ...course.draft, description: "Practice the workflow", modules: [{ title: "Plan", steps: [checklist, optional] }] };
-  render(<Editor initial={{ ...course, draft }} reload={vi.fn()} />);
+  render(<Editor adminId={crypto.randomUUID()} initial={{ ...course, draft }} reload={vi.fn()} />);
   await click("Preview");
   expect(screen.getByText(draft.description)).toBeTruthy();
   expect(screen.getByRole("progressbar").getAttribute("aria-valuemax")).toBe("1");
@@ -188,4 +188,49 @@ it("counts only required steps and keeps partial checklist ticks while exploring
   expect(screen.getByText("Course complete")).toBeTruthy();
   expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("1");
   expect(call).not.toHaveBeenCalled();
+});
+
+it("restores incomplete changes after navigation only for the same admin, slug and revision", async () => {
+  const open = (adminId: string, initial = course) =>
+    render(<Editor adminId={adminId} initial={initial} reload={vi.fn()} />);
+  const page = open("author");
+  text("Course goal", "Local goal");
+  await click("+ Add module");
+  page.unmount();
+  for (const [admin, initial] of [
+    ["another", course], ["author", { ...course, slug: "other" }], ["author", { ...course, revision: 6 }],
+  ] as const) {
+    const other = open(admin, initial);
+    expect(screen.queryByDisplayValue("Local goal")).toBeNull();
+    expect(screen.queryByText("Untitled module")).toBeNull();
+    other.unmount();
+  }
+  const restored = open("author");
+  expect(screen.getByDisplayValue("Local goal")).toBeTruthy();
+  await click(/Untitled module/);
+  text("Module title", "Restored");
+  call.mockResolvedValueOnce({ ...course, revision: 6 });
+  await click("Save draft");
+  expect(call).toHaveBeenCalledWith("guided-save", expect.objectContaining({ revision: 5 }));
+  restored.unmount();
+  open("author");
+  expect(screen.queryByDisplayValue("Local goal")).toBeNull();
+});
+
+it("keeps the selected grading key until a replacement is explicitly selected", async () => {
+  render(<Editor adminId={crypto.randomUUID()} initial={course} reload={vi.fn()} />);
+  await click(/Check knowledge/);
+  await click("+ Add answer");
+  text("Answer 3", "Maybe");
+  await userEvent.click(screen.getByLabelText("Correct answer 2"));
+  expect(button("Remove answer 2").hasAttribute("disabled")).toBe(true);
+  await userEvent.click(screen.getByLabelText("Correct answer 3"));
+  await click("Remove answer 2");
+  expect((screen.getByLabelText("Answer 2") as HTMLInputElement).value).toBe("Maybe");
+  expect((screen.getByLabelText("Correct answer 2") as HTMLInputElement).checked).toBe(true);
+  call.mockResolvedValueOnce({ ...course, revision: 6 });
+  await click("Save draft");
+  expect(call.mock.calls[0]?.[1]).toMatchObject({
+    draft: { modules: [{ steps: [task, { rule: { questions: [{ choices: ["Yes", "Maybe"], answer: 1 }] } }] }] },
+  });
 });
