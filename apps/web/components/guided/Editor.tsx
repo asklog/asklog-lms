@@ -179,7 +179,9 @@ export function Editor({ initial, reload }: { initial: Course; reload: () => voi
         <aside className={s.outline} aria-label="Course outline">
           <div className={s.between}>
             <h2 className="t-h3">Outline</h2>
-            <span className="t-mono c-2">{steps.length} {steps.length === 1 ? "step" : "steps"}</span>
+            <span className="t-mono c-2">
+              {draft.modules.length} {draft.modules.length === 1 ? "module" : "modules"} · {steps.length} {steps.length === 1 ? "step" : "steps"}
+            </span>
           </div>
           <button className={s.row} aria-current={selection === null} onClick={() => choose(null)}>
             <Icon name="book" size={18} />Course details
@@ -255,7 +257,7 @@ export function Editor({ initial, reload }: { initial: Course; reload: () => voi
             <label className={s.field}>Course title
               <input maxLength={200} value={draft.title} onChange={(e) => change((d) => { d.title = e.target.value; })} />
             </label>
-            <label className={s.field}>Description
+            <label className={s.field}>Course goal
               <textarea rows={5} maxLength={5000} value={draft.description} placeholder="What will learners be able to do?"
                 onChange={(e) => change((d) => { d.description = e.target.value; })} />
             </label>
