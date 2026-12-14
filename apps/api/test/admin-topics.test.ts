@@ -1,6 +1,6 @@
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { db } from "../src/db/client.js";
@@ -132,6 +132,35 @@ describe("admin/topics", () => {
     expect(approved.output.topics.map((t: { name: string }) => t.name)).toEqual(["Helm"]);
     const first = await call("admin/topics", { limit: 1 });
     expect(first.output.page.hasMore).toBe(true);
+  });
+
+  it("reaches topic 51 when a decision moves the page boundary, even for equal and null timestamps", async () => {
+    await db().insert(topics).values(Array.from({ length: 49 }, (_, i) => ({ slug: `t-${i}`, name: `T ${i}` })));
+    const query = { status: "proposed", limit: 50 };
+    const first = (await call("admin/topics", query)).output;
+    const last = (await call("admin/topics", { ...query, offset: 50 })).output.topics;
+    expect(first.nextCursor).toMatchObject({ proposedAt: null, id: first.topics[49].id });
+    expect(last).toHaveLength(1);
+    // A different tab made both decisions. The anchor itself has left the queue.
+    for (const index of [0, 49]) {
+      await call("admin/topic-update", { topicId: first.topics[index].id, status: "approved" });
+    }
+    const next = await call("admin/topics", { ...query, after: first.nextCursor });
+    expect(next.output).toMatchObject({ topics: last, nextCursor: null });
+  });
+
+  it("preserves sub-millisecond proposal and creation times in the cursor", async () => {
+    await db().update(topics).set({
+      proposedAt: sql`'2026-12-01 10:00:00.000777+00'::timestamptz`,
+      createdAt: sql`'2026-12-01 10:00:00.000456+00'::timestamptz`,
+    });
+    const first = (await call("admin/topics", { limit: 1 })).output;
+    expect(first.nextCursor).toMatchObject({
+      proposedAt: "2026-12-01T10:00:00.000777Z", createdAt: "2026-12-01T10:00:00.000456Z",
+    });
+    const next = (await call("admin/topics", { limit: 1, after: first.nextCursor })).output;
+    expect(next.topics).toHaveLength(1);
+    expect(next.topics[0].id).not.toBe(first.topics[0].id);
   });
 
   it("offers a next page only while its offset is one the caller may ask for", async () => {

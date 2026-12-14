@@ -72,12 +72,14 @@ export const adminCourseSummarySchema = z.object({
 });
 export type AdminCourseSummary = z.infer<typeof adminCourseSummarySchema>;
 
-const outlineVersion = z.string().regex(/^[a-f0-9]{64}$/);
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
 
 /** A course with its outline, in order. */
 export const adminCourseSchema = z.object({
   course: adminCourseSummarySchema,
-  outlineVersion,
+  /** The whole saved course reviewed before a publication change or deletion. */
+  revision: digest,
+  outlineVersion: digest,
   modules: z.array(adminCourseModuleSchema),
 });
 export type AdminCourse = z.infer<typeof adminCourseSchema>;
@@ -128,6 +130,7 @@ export const adminCourseUpdateInput = z
   .object({
     courseId: id,
     // Compare just the fields being edited, allowing independent edits to coexist.
+    expectedStatus: z.enum(COURSE_STATUSES),
     expected: z.object(courseFields).strict(),
     slug: editableFields.slug.optional(),
     title: editableFields.title.optional(),
@@ -158,7 +161,8 @@ export const adminCourseOutlineInput = z
   .object({
     courseId: id,
     // The version returned with the outline on which these edits were based.
-    outlineVersion,
+    outlineVersion: digest,
+    expectedStatus: z.enum(COURSE_STATUSES),
     modules: z
       .array(z.object({ id: id.optional(), title, lessons: z.array(outlineLesson) }).strict())
       .max(COURSE_MODULES_MAX),
@@ -179,13 +183,13 @@ export const adminCourseOutlineOutput = adminCourseSchema;
  * Publishing needs at least one lesson, and every lesson able to play:
  * `CONFLICT` otherwise, naming what is in the way.
  */
-export const adminCoursePublishInput = z.object({ courseId: id, published: z.boolean() }).strict();
+export const adminCoursePublishInput = z.object({ courseId: id, revision: digest, published: z.boolean() }).strict();
 export const adminCoursePublishOutput = adminCourseSchema;
 
 // admin/course-delete ---------------------------------------------------------
 
 /** `admin/course-delete`: deletes a draft. A published course is taken back to draft first: `CONFLICT`. */
-export const adminCourseDeleteInput = z.object({ courseId: id }).strict();
+export const adminCourseDeleteInput = z.object({ courseId: id, revision: digest }).strict();
 export const adminCourseDeleteOutput = z.object({});
 
 // admin/library ---------------------------------------------------------------

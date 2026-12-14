@@ -53,6 +53,22 @@ Why a separate `deploy` branch: `main` is protected (pull requests only, no
 bypass), so CI cannot commit image bumps there. Every rollout is still a git
 commit, written only by CI, and `main` stays the source of truth.
 
+### Admin editor and review queue compatibility
+
+Roll out the API and web changes together. If staged, finish the API rollout
+first. Pause course edits until the old API instances have drained. They can
+still accept writes from older tabs without the new checks. No database
+migration is needed for these checks.
+
+The API now requires the reviewed `revision` for publication changes and
+deletion, and `expectedStatus` for details and outline saves. Older requests
+return `INVALID_INPUT`. Keep any unsaved work in its tab and open a fresh tab
+to compare it with the saved course before reapplying edits. A new editor
+will not open a course returned without a revision.
+
+The queues still accept offsets for older clients. Reload older review tabs
+to use `nextCursor` paging, which tolerates decisions made in another tab.
+
 ### Who can write `deploy`
 
 Whatever lands on `deploy` goes live, so two rulesets guard it:

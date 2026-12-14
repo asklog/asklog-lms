@@ -181,8 +181,9 @@ describe("TopicReview", () => {
     expect(call).toHaveBeenCalledWith("topic-update", { topicId: topic.id, status: "approved" });
   });
 
-  it("keeps the active filter and pages past only the still-proposed topics", async () => {
-    call.mockResolvedValueOnce({ topics: [topic], page: { hasMore: true } })
+  it("keeps the active filter and pages after the last fetched topic even when approved", async () => {
+    const nextCursor = { id: topic.id, proposedAt: topic.proposedAt, createdAt: topic.updatedAt };
+    call.mockResolvedValueOnce({ topics: [topic], page: { hasMore: true }, nextCursor })
       .mockResolvedValueOnce({ ...topic, status: "approved" })
       .mockResolvedValueOnce({ topics: [{ ...topic, id: "next", name: "Pool size" }], page: { hasMore: false } });
     render(<TopicReview />);
@@ -192,7 +193,7 @@ describe("TopicReview", () => {
     await within(card).findByText("Approved");
     await userEvent.click(screen.getByRole("button", { name: "Show more topics" }));
     await screen.findByRole("article", { name: "Pool size" });
-    expect(call).toHaveBeenLastCalledWith("topics", { status: "proposed", offset: 0, limit: 50 });
+    expect(call).toHaveBeenLastCalledWith("topics", { status: "proposed", after: nextCursor, limit: 50 });
     expect(screen.getAllByRole("article")).toHaveLength(2);
   });
 
@@ -215,7 +216,8 @@ describe("VideoReview", () => {
       id: "video", title: "Stream", courses: [], flaggedAt, flagResolvedAt: null, durationSeconds: null,
       availability: "unavailable", playbackConfirmedAt: null,
     };
-    call.mockResolvedValueOnce({ videos: [video], page: { hasMore: true }, flaggedCount: 2 })
+    const nextCursor = { filter: "flagged", at: flaggedAt, id: video.id };
+    call.mockResolvedValueOnce({ videos: [video], page: { hasMore: true }, flaggedCount: 2, nextCursor })
       .mockResolvedValueOnce({ ...video, flagResolvedAt: "2026-12-02T00:00:00.000Z", resolution: "Replaced" })
       .mockResolvedValueOnce({ videos: [{ ...video, id: "next", title: "Next stream" }], page: { hasMore: false }, flaggedCount: 1 });
     render(<VideoReview />);
@@ -226,21 +228,24 @@ describe("VideoReview", () => {
     expect(call).toHaveBeenCalledWith("video-resolve", { videoId: "video", flaggedAt, resolution: "Replaced" });
     await userEvent.click(screen.getByRole("button", { name: "Show more videos" }));
     await screen.findByText("Next stream");
-    expect(call).toHaveBeenLastCalledWith("videos", { filter: "flagged", offset: 0, limit: 50 });
+    expect(call).toHaveBeenLastCalledWith("videos", { filter: "flagged", after: nextCursor, limit: 50 });
     expect(screen.getByRole("button", { name: /Flagged\s*1/ })).toBeTruthy();
   });
 });
 
 describe("retrying a page after a decision", () => {
-  it.each(["topics", "videos"] as const)("recounts %s and blocks overlapping requests", async (list) => {
+  it.each(["topics", "videos"] as const)("retries %s at the original cursor even if the decision response was lost", async (list) => {
     const topics = list === "topics";
     const first = topics ? topic : {
       id: "stream", title: "Stream", courses: [], availability: "available", flaggedAt: "2026-12-01T00:00:00.000Z",
       flagResolvedAt: null, durationSeconds: null, playbackConfirmedAt: null,
     };
-    let finish!: (value: unknown) => void;
-    const pending = new Promise((resolve) => { finish = resolve; });
-    call.mockResolvedValueOnce({ [list]: [first], page: { hasMore: true }, flaggedCount: 2 })
+    const nextCursor = topics
+      ? { id: first.id, proposedAt: topic.proposedAt, createdAt: topic.updatedAt }
+      : { id: first.id, filter: "flagged", at: "2026-12-01T00:00:00.000000Z" };
+    let drop!: (error: Error) => void;
+    const pending = new Promise((_, reject) => { drop = reject; });
+    call.mockResolvedValueOnce({ [list]: [first], page: { hasMore: true }, flaggedCount: 2, nextCursor })
       .mockRejectedValueOnce(new Error("offline"))
       .mockReturnValueOnce(pending)
       .mockResolvedValueOnce({
@@ -253,15 +258,17 @@ describe("retrying a page after a decision", () => {
     if (!topics) await userEvent.type(screen.getByLabelText("How it was resolved"), "Done");
     await userEvent.click(screen.getByRole("button", { name: topics ? "Approve" : "Resolve" }));
     expect(retry.hasAttribute("disabled")).toBe(true);
-    await act(async () => finish({ ...first, status: "approved", flagResolvedAt: "2026-12-02T00:00:00.000Z" }));
+    await act(async () => drop(new Error("lost after commit")));
     await userEvent.click(retry);
-    expect(call).toHaveBeenLastCalledWith(list, expect.objectContaining({ offset: 0 }));
+    expect(call).toHaveBeenLastCalledWith(list, expect.objectContaining({ after: nextCursor }));
+    expect(call.mock.calls.at(-1)).toEqual(call.mock.calls[1]);
     await screen.findByText(topics ? "Last topic" : "Last video");
   });
 });
 
 describe("the course outline", () => {
   const course: AdminCourse = {
+    revision: "c".repeat(64),
     outlineVersion: "a".repeat(64),
     course: {
       id: "44444444-4444-4444-8444-444444444444",
@@ -317,6 +324,7 @@ describe("the course outline", () => {
     expect(toOutline(course, toDraft(course))).toEqual({
       courseId: course.course.id,
       outlineVersion: course.outlineVersion,
+      expectedStatus: "draft",
       modules: [
         {
           id: "55555555-5555-4555-8555-555555555555",
@@ -342,6 +350,48 @@ describe("the course outline", () => {
       .mockResolvedValueOnce(saved);
     render(<CourseEditor />);
   }
+
+  it("publishes only the revision being reviewed and closes an outdated delete confirmation", async () => {
+    const saved = { ...course, revision: "d".repeat(64), course: { ...course.course, goal: "New" } };
+    openEditor(saved);
+    const remove = await screen.findByRole("button", { name: "Delete draft" });
+    await userEvent.click(remove);
+    expect(screen.getByText("Delete this draft and its outline?")).toBeTruthy();
+    await userEvent.type(screen.getByLabelText("Goal"), "New");
+    await userEvent.click(screen.getByRole("button", { name: "Save details" }));
+    await screen.findByText("Details saved.");
+    expect(screen.queryByText("Delete this draft and its outline?")).toBeNull();
+    call.mockRejectedValue(new AdminError("CONFLICT", "Review the latest version."));
+    await userEvent.click(screen.getByRole("button", { name: "Publish" }));
+    expect(call).toHaveBeenLastCalledWith("course-publish", {
+      courseId: course.course.id, revision: saved.revision, published: true,
+    });
+    await screen.findByText("Review the latest version.");
+    await userEvent.click(screen.getByRole("button", { name: "Delete draft" }));
+    await userEvent.click(screen.getByRole("button", { name: "Delete draft" }));
+    expect(call).toHaveBeenLastCalledWith("course-delete", { courseId: course.course.id, revision: saved.revision });
+    expect(screen.queryByText("Delete this draft and its outline?")).toBeNull();
+  });
+
+  it("preserves all draft edits and keeps the address editable when another tab publishes", async () => {
+    window.history.replaceState(null, "", `/admin/course?id=${course.course.id}`);
+    call.mockResolvedValueOnce(course)
+      .mockResolvedValueOnce({ sections: [], videos: [], page: { hasMore: false } })
+      .mockRejectedValue(new AdminError("CONFLICT", "This course is now published."));
+    render(<CourseEditor />);
+    await userEvent.type(await screen.findByLabelText("Address"), "-local");
+    await userEvent.type(screen.getByLabelText("Goal"), "Local");
+    await userEvent.type(screen.getByLabelText("Module 1 title"), " here");
+    for (const part of ["outline", "details"]) {
+      await userEvent.click(screen.getByRole("button", { name: "Save " + part }));
+      expect(call).toHaveBeenLastCalledWith(part === "outline" ? "course-outline" : "course-update",
+        expect.objectContaining({ expectedStatus: "draft" }));
+      expect(screen.getByDisplayValue("pg-local").hasAttribute("disabled")).toBe(false);
+      expect(screen.getByDisplayValue("Local")).toBeTruthy();
+      expect(screen.getByDisplayValue("Start here")).toBeTruthy();
+    }
+    expect(screen.getAllByText("This course is now published.")).toHaveLength(2);
+  });
 
   it.each([false, true])("reconciles a newer outline after saving details (dirty: %s)", async (dirty) => {
     const saved = {
@@ -383,7 +433,7 @@ describe("the course outline", () => {
     call.mockResolvedValueOnce(saved);
     await userEvent.click(screen.getByRole("button", { name: "Save details" }));
     expect(call).toHaveBeenLastCalledWith("course-update", {
-      courseId: course.course.id, goal: "My goal", expected: expect.objectContaining({ title: "New title" }),
+      courseId: course.course.id, expectedStatus: "draft", goal: "My goal", expected: expect.objectContaining({ title: "New title" }),
     });
   });
 

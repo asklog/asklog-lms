@@ -47,10 +47,10 @@ export function TopicReview() {
 }
 
 function TopicList({ filter }: { filter: ReviewStatus | undefined }) {
-  const [page, setPage] = useState({ offset: 0 });
+  const [after, setAfter] = useState<AdminTopicsOutput["nextCursor"]>(null);
   const loaded = useLoad(
-    () => adminCall<AdminTopicsOutput>("topics", { status: filter, limit: PAGE, offset: page.offset }),
-    [filter, page],
+    () => adminCall<AdminTopicsOutput>("topics", { status: filter, limit: PAGE, after: after ?? undefined }),
+    [filter, after],
   );
   const [topics, setTopics] = useState<AdminTopic[]>([]);
   const decisions = useReviewDecisions(loaded.status === "loading");
@@ -62,16 +62,11 @@ function TopicList({ filter }: { filter: ReviewStatus | undefined }) {
 
   const replace = (topic: AdminTopic) => setTopics((all) => all.map((t) => (t.id === topic.id ? topic : t)));
 
-  // Keep reviewed cards visible, but only skip rows still in the server's list.
-  function more() {
-    setPage({ offset: topics.filter((topic) => !filter || topic.status === filter).length });
-  }
-
   return (
     <>
       {loaded.status === "loading" && topics.length === 0 && <LoadingState label="Loading topics" />}
       {loaded.status === "error" && (
-        <ErrorState title="The topics could not load" actions={<Button onClick={more} disabled={!decisions.canPage}>Try again</Button>}>
+        <ErrorState title="The topics could not load" actions={<Button onClick={loaded.retry} disabled={!decisions.canPage}>Try again</Button>}>
           {failureText(loaded.error)}
         </ErrorState>
       )}
@@ -87,9 +82,14 @@ function TopicList({ filter }: { filter: ReviewStatus | undefined }) {
           ))}
         </div>
       )}
-      {loaded.status === "ready" && loaded.data.page.hasMore && (
+      {answer?.page.hasMore && !answer.nextCursor && (
+        <p className={styles.error} role="alert">The admin is updating. Reload in a moment to see more topics.</p>
+      )}
+      {answer?.nextCursor && (
         <div className={styles.toolbar} style={{ marginTop: 20 }}>
-          <Button onClick={more} disabled={!decisions.canPage}>Show more topics</Button>
+          <Button onClick={() => setAfter(answer.nextCursor)} disabled={!decisions.canPage}>
+            Show more topics
+          </Button>
         </div>
       )}
     </>

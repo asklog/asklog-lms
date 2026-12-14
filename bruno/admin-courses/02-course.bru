@@ -19,7 +19,11 @@ body:json {
 }
 
 script:post-response {
-  if (res.body.status === "ok") bru.setVar("outlineVersion", res.body.output.outlineVersion);
+  if (res.body.status === "ok") {
+    bru.setVar("outlineVersion", res.body.output.outlineVersion);
+    bru.setVar("expectedStatus", res.body.output.course.status);
+    bru.setVar("courseRevision", res.body.output.revision);
+  }
 }
 
 tests {
@@ -30,6 +34,7 @@ tests {
       expect(res.body.errorCode).to.equal("UNAUTHENTICATED");
       return;
     }
+    expect(res.body.output.revision).to.match(/^[a-f0-9]{64}$/);
     expect(res.body.output.outlineVersion).to.match(/^[a-f0-9]{64}$/);
     expect(res.body.output.modules).to.be.an("array");
   });

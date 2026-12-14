@@ -71,13 +71,18 @@ async function draft(slug = "postgres-for-apps") {
 
 async function outlineBase(courseId: string) {
   const { output } = await call("admin/course", { courseId });
-  return { courseId, outlineVersion: output.outlineVersion as string };
+  return { courseId, expectedStatus: output.course.status, outlineVersion: output.outlineVersion as string };
+}
+
+async function reviewed(courseId: string) {
+  const { output } = await call("admin/course", { courseId });
+  return { courseId, revision: output.revision as string };
 }
 
 async function detailsBase(courseId: string) {
   const { output } = await call("admin/course", { courseId });
   const { title, slug, goal, description, level, coverUrl } = output.course;
-  return { courseId, expected: { title, slug, goal, description, level, coverUrl } };
+  return { courseId, expectedStatus: output.course.status, expected: { title, slug, goal, description, level, coverUrl } };
 }
 
 describe("admin course functions", () => {
@@ -135,6 +140,7 @@ describe("admin/course-create and admin/course-update", () => {
       course: expect.objectContaining({ slug: "helm-basics", title: "Helm basics", level: "beginner", status: "draft", publishedAt: null, lessonCount: 0 }),
       modules: [],
       outlineVersion: expect.any(String),
+      revision: expect.any(String),
     });
   });
 
@@ -292,7 +298,7 @@ describe("admin/course-outline", () => {
   it("holds a kept lesson pointed at another source to the published rule", async () => {
     const id = await draft();
     await call("admin/course-outline", { ...await outlineBase(id), modules: [{ title: "A", lessons: [{ kind: "video", videoId: video[POOLING] }] }] });
-    await call("admin/course-publish", { courseId: id, published: true });
+    await call("admin/course-publish", { ...await reviewed(id), published: true });
     const lessonId = (await call("admin/course", { courseId: id })).output.modules[0].lessons[0].id;
     const moved = await call("admin/course-outline", {
       ...await outlineBase(id),
@@ -300,7 +306,7 @@ describe("admin/course-outline", () => {
     });
     expect(moved).toMatchObject(refused("CONFLICT"));
     expect(moved.errorMessage).toContain(WITHDRAWN);
-    await call("admin/course-publish", { courseId: id, published: false });
+    await call("admin/course-publish", { ...await reviewed(id), published: false });
   });
 
   it("keeps a learner's progress when lessons move", async () => {
@@ -324,19 +330,66 @@ describe("admin/course-outline", () => {
 });
 
 describe("admin/course-publish and admin/course-delete", () => {
+  it.each(["details", "outline"])("requires fresh review before publishing or deleting after a change to %s", async (part) => {
+    const id = await draft(`review-${part}`);
+    const modules = [{ title: "Start", lessons: [{ kind: "video", videoId: video[POOLING] }] }];
+    await call("admin/course-outline", { ...await outlineBase(id), modules });
+    const stale = await reviewed(id);
+    if (part === "details") {
+      await call("admin/course-update", { ...await detailsBase(id), title: "New title" });
+    } else {
+      await call("admin/course-outline", { ...await outlineBase(id), modules: [{ ...modules[0], title: "Renamed" }] });
+    }
+    const latest = (await call("admin/course", { courseId: id })).output;
+    expect(latest.revision).not.toBe(stale.revision);
+    expect(await call("admin/course-publish", { ...stale, published: true })).toMatchObject(refused("CONFLICT"));
+    expect(await call("admin/course-delete", stale)).toMatchObject(refused("CONFLICT"));
+    expect((await call("admin/course", { courseId: id })).output).toEqual(latest);
+    expect((await call("admin/course-publish", { ...await reviewed(id), published: true })).status).toBe("ok");
+  });
+
+  it("rejects both kinds of save across either publication transition", async () => {
+    const id = await draft();
+    const modules = [{ title: "Start", lessons: [{ kind: "video", videoId: video[POOLING] }] }];
+    await call("admin/course-outline", { ...await outlineBase(id), modules });
+    for (const published of [true, false]) {
+      const details = await detailsBase(id);
+      const outline = await outlineBase(id);
+      const saved = await call("admin/course-publish", { ...await reviewed(id), published });
+      expect(saved.status).toBe("ok");
+      expect(await call("admin/course-update", { ...details, goal: "Stale" })).toMatchObject(refused("CONFLICT"));
+      expect(await call("admin/course-outline", { ...outline, modules })).toMatchObject(refused("CONFLICT"));
+      expect((await call("admin/course", { courseId: id })).output).toEqual(saved.output);
+    }
+  });
+
+  it("fails closed for an old editor sending unguarded writes", async () => {
+    const courseId = await draft();
+    const { expected } = await detailsBase(courseId);
+    const { outlineVersion } = await outlineBase(courseId);
+    for (const [fn, data] of [
+      ["course-update", { courseId, expected, goal: "Old" }],
+      ["course-outline", { courseId, outlineVersion, modules: [] }],
+      ["course-delete", { courseId }],
+      ["course-publish", { courseId, published: true }],
+    ] as const) {
+      expect(await call(`admin/${fn}`, data)).toMatchObject(refused("INVALID_INPUT"));
+    }
+  });
+
   it("publishes a draft whose lessons all play, and takes it back to draft", async () => {
     const id = await draft();
-    expect(await call("admin/course-publish", { courseId: id, published: true })).toMatchObject(refused("CONFLICT"));
+    expect(await call("admin/course-publish", { ...await reviewed(id), published: true })).toMatchObject(refused("CONFLICT"));
     await call("admin/course-outline", { ...await outlineBase(id), modules: [{ title: "A", lessons: [{ kind: "video", videoId: video[POOLING] }] }] });
-    const published = await call("admin/course-publish", { courseId: id, published: true });
+    const published = await call("admin/course-publish", { ...await reviewed(id), published: true });
     expect(published.output.course).toMatchObject({ status: "published", publishedAt: expect.any(String) });
     expect(await call("catalog/course", { slug: "postgres-for-apps" }, null)).toMatchObject({ status: "ok" });
 
-    expect(await call("admin/course-delete", { courseId: id })).toMatchObject(refused("CONFLICT"));
-    const back = await call("admin/course-publish", { courseId: id, published: false });
+    expect(await call("admin/course-delete", await reviewed(id))).toMatchObject(refused("CONFLICT"));
+    const back = await call("admin/course-publish", { ...await reviewed(id), published: false });
     expect(back.output.course).toMatchObject({ status: "draft", publishedAt: null });
     expect(await call("catalog/course", { slug: "postgres-for-apps" }, null)).toMatchObject(refused("NOT_FOUND"));
-    expect(await call("admin/course-delete", { courseId: id })).toEqual({ status: "ok", output: {} });
+    expect(await call("admin/course-delete", await reviewed(id))).toEqual({ status: "ok", output: {} });
     expect(await call("admin/course", { courseId: id })).toMatchObject(refused("NOT_FOUND"));
   });
 
@@ -351,7 +404,7 @@ describe("admin/course-publish and admin/course-delete", () => {
           .update(videos)
           .set({ availability: "unavailable", unavailableReason: "removed", unavailableSince: new Date() })
           .where(eq(videos.id, video[POOLING]!));
-        answer = call("admin/course-publish", { courseId: id, published: true });
+        answer = call("admin/course-publish", { ...await reviewed(id), published: true });
         void answer.then(() => (settled = true));
         await new Promise((resolve) => setTimeout(resolve, 300));
         // The publish is blocked on the video's row, not decided from a stale read.
@@ -380,7 +433,7 @@ describe("admin/course-publish and admin/course-delete", () => {
           .update(videos)
           .set({ availability: "unavailable", unavailableReason: "removed", unavailableSince: new Date() })
           .where(eq(videos.id, k3s!.videoId));
-        answer = call("admin/course-publish", { courseId: id, published: true });
+        answer = call("admin/course-publish", { ...await reviewed(id), published: true });
         await new Promise((resolve) => setTimeout(resolve, 300));
         await tx.update(sections).set({ updatedAt: new Date() }).where(eq(sections.videoId, k3s!.videoId));
       });
@@ -398,7 +451,7 @@ describe("admin/course-publish and admin/course-delete", () => {
   it("refuses to publish with a lesson that cannot play, naming it", async () => {
     const id = await draft();
     await call("admin/course-outline", { ...await outlineBase(id), modules: [{ title: "A", lessons: [{ kind: "video", videoId: video[WITHDRAWN] }] }] });
-    const answer = await call("admin/course-publish", { courseId: id, published: true });
+    const answer = await call("admin/course-publish", { ...await reviewed(id), published: true });
     expect(answer).toMatchObject(refused("CONFLICT"));
     expect(answer.errorMessage).toContain(WITHDRAWN);
   });

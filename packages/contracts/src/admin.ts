@@ -29,13 +29,17 @@ export type AdminSessionOutput = z.infer<typeof adminSessionOutput>;
 
 // admin/topics ----------------------------------------------------------------
 
+const topicCursor = z.object({ proposedAt: isoTime.nullable(), createdAt: isoTime, id });
+
 /** `admin/topics`: topics with every section tagged with them, newest proposal first. */
 export const adminTopicsInput = z.object({
   /** Only topics in this state; all when absent. */
   status: z.enum(REVIEW_STATUSES).optional(),
   limit: z.number().int().min(1).max(ADMIN_TOPICS_PAGE_SIZE_MAX).default(ADMIN_TOPICS_PAGE_SIZE_DEFAULT),
   offset: z.number().int().min(0).max(PAGE_OFFSET_MAX).default(0),
-});
+  /** Pass the previous page's nextCursor unchanged instead of a positional offset. */
+  after: topicCursor.optional(),
+}).refine((q) => !q.after || q.offset === 0, "Invalid review cursor");
 export type AdminTopicsInput = z.input<typeof adminTopicsInput>;
 /** The input with its defaults filled in, as a function receives it. */
 export type AdminTopicsQuery = z.infer<typeof adminTopicsInput>;
@@ -74,7 +78,11 @@ export const adminTopicSchema = z.object({
 });
 export type AdminTopic = z.infer<typeof adminTopicSchema>;
 
-export const adminTopicsOutput = z.object({ topics: z.array(adminTopicSchema), page: pageSchema });
+export const adminTopicsOutput = z.object({
+  topics: z.array(adminTopicSchema),
+  page: pageSchema,
+  nextCursor: topicCursor.nullable(),
+});
 export type AdminTopicsOutput = z.infer<typeof adminTopicsOutput>;
 
 // admin/topic-update ----------------------------------------------------------

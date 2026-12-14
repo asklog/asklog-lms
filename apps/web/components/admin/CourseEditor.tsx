@@ -78,6 +78,7 @@ export function toOutline(course: AdminCourse, modules: DraftModule[]): AdminCou
   return {
     courseId: course.course.id,
     outlineVersion: course.outlineVersion,
+    expectedStatus: course.course.status,
     modules: modules.map((module) => ({
       ...(module.id && { id: module.id }),
       title: module.title.trim() || "Untitled module",
@@ -116,6 +117,9 @@ export function CourseEditor() {
     );
   }
   if (loaded.status === "loading" || id !== loaded.data.course.id) return <LoadingState label="Loading the course" />;
+  if (!loaded.data.revision) {
+    return <ErrorState title="Course editing is unavailable">The admin is updating. Reload this page in a moment.</ErrorState>;
+  }
   return <Editor key={id} initial={loaded.data} />;
 }
 
@@ -178,7 +182,7 @@ function Editor({ initial }: { initial: AdminCourse }) {
   const publish = (on: boolean) =>
     run(
       "publication",
-      () => adminCall<AdminCourse>("course-publish", { courseId: course.course.id, published: on }),
+      () => adminCall<AdminCourse>("course-publish", { courseId: course.course.id, revision: course.revision, published: on }),
       on ? "Published. Learners can find it now." : "Back to draft. Learners no longer see it.",
     );
 
@@ -313,7 +317,10 @@ function Editor({ initial }: { initial: AdminCourse }) {
           onBusy={setBusy}
           onSaved={(saved) => reconcile(saved, "details")}
         />
-        {!published && <DeleteDraft courseId={course.course.id} onBusy={setBusy} />}
+        {!published && (
+          // Changing the saved revision invalidates an open confirmation.
+          <DeleteDraft key={course.revision} courseId={course.course.id} revision={course.revision} onBusy={setBusy} />
+        )}
       </fieldset>
     </>
   );
@@ -634,6 +641,7 @@ function Details({ course, form, changed, conflicts, onKeep, onChange, onSaved, 
     if (conflicts.length) return;
     const change: AdminCourseUpdateInput = {
       courseId: c.id,
+      expectedStatus: c.status,
       expected: { ...initial, level: c.level, coverUrl: c.coverUrl },
     };
     if (form.title !== initial.title) change.title = form.title;
@@ -730,7 +738,7 @@ function Details({ course, form, changed, conflicts, onKeep, onChange, onSaved, 
   );
 }
 
-function DeleteDraft({ courseId, onBusy }: { courseId: string; onBusy: (busy: boolean) => void }) {
+function DeleteDraft({ courseId, revision, onBusy }: { courseId: string; revision: string; onBusy: (busy: boolean) => void }) {
   const router = useRouter();
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -739,10 +747,11 @@ function DeleteDraft({ courseId, onBusy }: { courseId: string; onBusy: (busy: bo
     onBusy(true);
     setError(null);
     try {
-      await adminCall("course-delete", { courseId });
+      await adminCall("course-delete", { courseId, revision });
       router.replace("/admin/courses");
     } catch (e) {
       onBusy(false);
+      setAsking(false);
       setError(failureText(e));
     }
   }

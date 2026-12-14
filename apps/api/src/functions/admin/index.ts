@@ -111,15 +111,15 @@ export const functions: AnyApiFunction[] = [
     auth: "admin",
     inputSchema: adminCoursePublishInput,
     outputSchema: adminCoursePublishOutput,
-    run: async ({ courseId, published }) => publishCourse(db(), courseId, published),
+    run: async ({ courseId, revision, published }) => publishCourse(db(), courseId, revision, published),
   },
   {
     name: "course-delete",
     auth: "admin",
     inputSchema: adminCourseDeleteInput,
     outputSchema: adminCourseDeleteOutput,
-    run: async ({ courseId }) => {
-      await deleteCourse(db(), courseId);
+    run: async ({ courseId, revision }) => {
+      await deleteCourse(db(), courseId, revision);
       return {};
     },
   },

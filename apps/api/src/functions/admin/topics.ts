@@ -6,27 +6,40 @@
  * rejected.
  */
 import type { AdminTopic, AdminTopicSection, AdminTopicsOutput, AdminTopicsQuery, ReviewStatus } from "@asklog-lms/contracts";
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, inArray, sql } from "drizzle-orm";
 import { nextPageReachable } from "../../catalog/read.js";
 import { ApiError } from "../../core/errors.js";
 import type { Db } from "../../db/client.js";
 import { violatesUnique } from "../../db/errors.js";
 import { sections, sectionTopics, topics, videos } from "../../db/schema.js";
+import { afterNewest, cursorTime } from "./paging.js";
 
 const LIVE_NAME_INDEX = "topics_live_name_idx";
 
 type TopicRow = typeof topics.$inferSelect;
 
-export async function listTopics(db: Db, { status, limit, offset }: AdminTopicsQuery): Promise<AdminTopicsOutput> {
+export async function listTopics(db: Db, { status, limit, offset, after }: AdminTopicsQuery): Promise<AdminTopicsOutput> {
+  const boundary = after && afterNewest(
+    topics.proposedAt,
+    after.proposedAt,
+    sql`(${topics.createdAt} < ${after.createdAt}::timestamptz or
+      (${topics.createdAt} = ${after.createdAt}::timestamptz and ${topics.id} > ${after.id}::uuid))`,
+  );
   const rows = await db
-    .select()
+    .select({ ...getTableColumns(topics), proposal: cursorTime(topics.proposedAt), creation: cursorTime(topics.createdAt) })
     .from(topics)
-    .where(status ? eq(topics.status, status) : undefined)
+    .where(and(status ? eq(topics.status, status) : undefined, boundary))
     .orderBy(sql`${topics.proposedAt} desc nulls last`, desc(topics.createdAt), asc(topics.id))
     .limit(limit + 1)
     .offset(offset);
   const page = rows.slice(0, limit);
-  return { topics: await withSections(db, page), page: { limit, offset, hasMore: rows.length > limit && nextPageReachable({ limit, offset }) } };
+  const hasMore = rows.length > limit && nextPageReachable({ limit, offset });
+  const last = page.at(-1);
+  return {
+    topics: await withSections(db, page),
+    page: { limit, offset, hasMore },
+    nextCursor: hasMore && last ? { proposedAt: last.proposal, createdAt: last.creation!, id: last.id } : null,
+  };
 }
 
 export async function getTopic(db: Db, topicId: string): Promise<AdminTopic | undefined> {

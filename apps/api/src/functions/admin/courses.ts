@@ -48,8 +48,8 @@ export async function getCourse(db: Db, courseId: string): Promise<AdminCourse> 
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
 
-async function readCourse(tx: Tx, row: CourseRow): Promise<AdminCourse> {
-  const rows = await lessonRows([row.id], tx);
+async function readCourse(tx: Tx, row: CourseRow, loaded?: LessonRow[]): Promise<AdminCourse> {
+  const rows = loaded ?? await lessonRows([row.id], tx);
   const ordered = await tx
     .select({ id: courseModules.id, title: courseModules.title })
     .from(courseModules)
@@ -59,13 +59,19 @@ async function readCourse(tx: Tx, row: CourseRow): Promise<AdminCourse> {
     ...module,
     lessons: rows.filter((lesson) => lesson.moduleId === module.id).map(toAdminLesson),
   }));
+  return courseSnapshot(summary(row, rows), modules);
+}
+
+function courseSnapshot(course: AdminCourseSummary, modules: AdminCourse["modules"]): AdminCourse {
   // Only include what replacing the outline can overwrite. A changed goal,
   // publication status or source video's availability is independent.
   const outline = modules.map((m) => [
     m.id, m.title, m.lessons.map((l) => [l.id, l.title, l.kind, l.sectionId ?? l.videoId]),
   ]);
   return {
-    course: summary(row, rows),
+    course,
+    // Publishing and deletion apply to everything reviewed, including source titles.
+    revision: createHash("sha256").update(JSON.stringify({ course, modules })).digest("hex"),
     modules,
     outlineVersion: createHash("sha256").update(JSON.stringify(outline)).digest("hex"),
   };
@@ -116,10 +122,11 @@ export async function createCourse(
   return getCourse(db, row!.id);
 }
 
-export async function updateCourse(db: Db, { courseId, expected, ...change }: AdminCourseUpdateInput): Promise<AdminCourse> {
-  await slugTaken(() =>
+export async function updateCourse(db: Db, { courseId, expectedStatus, expected, ...change }: AdminCourseUpdateInput): Promise<AdminCourse> {
+  return slugTaken(() =>
     db.transaction(async (tx) => {
       const course = await lockCourse(tx, courseId);
+      checkStatus(course, expectedStatus);
       for (const key of Object.keys(change) as (keyof typeof change)[]) {
         if (course[key] !== expected[key] && course[key] !== change[key]) {
           throw new ApiError("These details changed elsewhere. Open the saved course in another tab to compare your edits.", "CONFLICT");
@@ -128,21 +135,24 @@ export async function updateCourse(db: Db, { courseId, expected, ...change }: Ad
       if (change.slug !== undefined && change.slug !== course.slug && course.status === "published") {
         throw new ApiError("A published course's address cannot change: take it back to draft first.", "CONFLICT");
       }
-      await tx
+      const [saved] = await tx
         .update(courses)
         .set({ ...change, updatedAt: new Date() })
-        .where(eq(courses.id, courseId));
+        .where(eq(courses.id, courseId))
+        .returning();
+      // Return the snapshot we wrote before another tab can change its status.
+      return readCourse(tx, saved!);
     }),
   );
-  return getCourse(db, courseId);
 }
 
-export async function deleteCourse(db: Db, courseId: string): Promise<void> {
+export async function deleteCourse(db: Db, courseId: string, revision: string): Promise<void> {
   await db.transaction(async (tx) => {
     const course = await lockCourse(tx, courseId);
     if (course.status === "published") {
       throw new ApiError("Only a draft can be deleted: take the course back to draft first.", "CONFLICT");
     }
+    checkRevision(await readCourse(tx, course), revision);
     await tx.delete(courses).where(eq(courses.id, courseId));
   });
 }
@@ -161,24 +171,27 @@ async function slugTaken<T>(write: () => Promise<T>): Promise<T> {
 
 // Publishing -----------------------------------------------------------------
 
-export async function publishCourse(db: Db, courseId: string, published: boolean): Promise<AdminCourse> {
-  await db.transaction(async (tx) => {
+export async function publishCourse(db: Db, courseId: string, revision: string, published: boolean): Promise<AdminCourse> {
+  return db.transaction(async (tx) => {
     const course = await lockCourse(tx, courseId);
-    if (published === (course.status === "published")) return;
+    if (published) await lockSources(tx, courseId);
+    const rows = await lessonRows([courseId], tx);
+    const current = await readCourse(tx, course, rows);
+    checkRevision(current, revision);
+    if (published === (course.status === "published")) return current;
     if (published) {
-      await lockSources(tx, courseId);
-      const rows = await lessonRows([courseId], tx);
       if (rows.length === 0) throw new ApiError("Add a lesson before publishing.", "CONFLICT");
       const blocked = rows.filter((row) => lessonUnavailable(row) !== null);
       if (blocked.length) throw cannotPlay(blocked);
     }
     const now = new Date();
-    await tx
+    const [saved] = await tx
       .update(courses)
       .set({ status: published ? "published" : "draft", publishedAt: published ? now : null, updatedAt: now })
-      .where(eq(courses.id, courseId));
+      .where(eq(courses.id, courseId))
+      .returning();
+    return courseSnapshot(summary(saved!, rows), current.modules);
   });
-  return getCourse(db, courseId);
 }
 
 function cannotPlay(rows: LessonRow[]): ApiError {
@@ -188,9 +201,10 @@ function cannotPlay(rows: LessonRow[]): ApiError {
 
 // The outline ----------------------------------------------------------------
 
-export async function saveOutline(db: Db, { courseId, outlineVersion, modules }: AdminCourseOutline): Promise<AdminCourse> {
-  await db.transaction(async (tx) => {
+export async function saveOutline(db: Db, { courseId, expectedStatus, outlineVersion, modules }: AdminCourseOutline): Promise<AdminCourse> {
+  return db.transaction(async (tx) => {
     const course = await lockCourse(tx, courseId);
+    checkStatus(course, expectedStatus);
     const current = await readCourse(tx, course);
     if (outlineVersion !== current.outlineVersion) {
       throw new ApiError("The outline changed elsewhere. Open the saved course in another tab to compare your edits.", "CONFLICT");
@@ -268,14 +282,14 @@ export async function saveOutline(db: Db, { courseId, outlineVersion, modules }:
     await tx.update(courses).set({ updatedAt: now }).where(eq(courses.id, courseId));
 
     // A published course gains only lessons that play now; a kept lesson pointed somewhere else counts as gained.
+    if (course.status === "published") await lockSources(tx, courseId);
+    const rows = await lessonRows([courseId], tx);
     if (course.status === "published") {
-      await lockSources(tx, courseId);
-      const added = (await lessonRows([courseId], tx)).filter((row) => !unchanged.has(row.id));
-      const blocked = added.filter((row) => lessonUnavailable(row) !== null);
+      const blocked = rows.filter((row) => !unchanged.has(row.id) && lessonUnavailable(row) !== null);
       if (blocked.length) throw cannotPlay(blocked);
     }
+    return readCourse(tx, { ...course, updatedAt: now }, rows);
   });
-  return getCourse(db, courseId);
 }
 
 type PlannedLesson = AdminCourseOutline["modules"][number]["lessons"][number] & { module: number };
@@ -353,6 +367,21 @@ async function lockSources(tx: Tx, courseId: string): Promise<void> {
     order by id for share
   `);
   await tx.execute(sql`select id from ${sections} where id in (select section_id from (${lessonsOf}) l) order by id for share`);
+}
+
+function checkStatus(course: CourseRow, expected: CourseRow["status"]) {
+  if (course.status !== expected) {
+    throw new ApiError(
+      `This course is now ${course.status === "published" ? "published" : "a draft"}. Your edits were not saved. Open the course in another tab to review them.`,
+      "CONFLICT",
+    );
+  }
+}
+
+function checkRevision(current: AdminCourse, revision: string) {
+  if (current.revision !== revision) {
+    throw new ApiError("This course changed elsewhere. Review the latest version before continuing.", "CONFLICT");
+  }
 }
 
 async function lockCourse(tx: Tx, courseId: string): Promise<CourseRow> {

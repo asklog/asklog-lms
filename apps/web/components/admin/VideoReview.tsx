@@ -46,19 +46,17 @@ export function VideoReview() {
   return <VideoList key={filter} filter={filter} />;
 }
 
-function matches(video: AdminVideo, filter: AdminVideoFilter) {
-  if (filter === "flagged") return video.flaggedAt !== null && video.flagResolvedAt === null;
-  if (filter === "unconfirmed") return video.availability === "available" && !video.playbackConfirmedAt && !video.excluded;
-  return true;
+function hasOpenFlag(video: AdminVideo) {
+  return video.flaggedAt !== null && video.flagResolvedAt === null;
 }
 
 function VideoList({ filter }: { filter: AdminVideoFilter }) {
   const router = useRouter();
   const path = usePathname();
-  const [page, setPage] = useState({ offset: 0 });
+  const [after, setAfter] = useState<AdminVideosOutput["nextCursor"]>(null);
   const loaded = useLoad(
-    () => adminCall<AdminVideosOutput>("videos", { filter, limit: PAGE, offset: page.offset }),
-    [filter, page],
+    () => adminCall<AdminVideosOutput>("videos", { filter, limit: PAGE, after: after ?? undefined }),
+    [filter, after],
   );
   const [videos, setVideos] = useState<AdminVideo[]>([]);
   const [flaggedCount, setFlaggedCount] = useState(0);
@@ -72,17 +70,12 @@ function VideoList({ filter }: { filter: AdminVideoFilter }) {
 
   const replace = (video: AdminVideo) => {
     const before = videos.find((v) => v.id === video.id);
-    if (before && matches(before, "flagged") && !matches(video, "flagged")) setFlaggedCount((n) => Math.max(0, n - 1));
+    if (before && hasOpenFlag(before) && !hasOpenFlag(video)) setFlaggedCount((n) => Math.max(0, n - 1));
     setVideos((all) => all.map((v) => (v.id === video.id ? video : v)));
   };
   const choose = (next: AdminVideoFilter) => {
     if (next !== filter) router.replace(next === "flagged" ? path : `${path}?filter=${next}`);
   };
-
-  // A confirmed, hidden or resolved video can leave the list before we page.
-  function more() {
-    setPage({ offset: videos.filter((video) => matches(video, filter)).length });
-  }
 
   return (
     <>
@@ -96,7 +89,7 @@ function VideoList({ filter }: { filter: AdminVideoFilter }) {
       </div>
       {loaded.status === "loading" && videos.length === 0 && <LoadingState label="Loading videos" />}
       {loaded.status === "error" && (
-        <ErrorState title="The videos could not load" actions={<Button onClick={more} disabled={!decisions.canPage}>Try again</Button>}>
+        <ErrorState title="The videos could not load" actions={<Button onClick={loaded.retry} disabled={!decisions.canPage}>Try again</Button>}>
           {failureText(loaded.error)}
         </ErrorState>
       )}
@@ -108,9 +101,14 @@ function VideoList({ filter }: { filter: AdminVideoFilter }) {
           ))}
         </ul>
       )}
-      {loaded.status === "ready" && loaded.data.page.hasMore && (
+      {answer?.page.hasMore && !answer.nextCursor && (
+        <p className={styles.error} role="alert">The admin is updating. Reload in a moment to see more videos.</p>
+      )}
+      {answer?.nextCursor && (
         <div className={styles.toolbar} style={{ marginTop: 20 }}>
-          <Button onClick={more} disabled={!decisions.canPage}>Show more videos</Button>
+          <Button onClick={() => setAfter(answer.nextCursor)} disabled={!decisions.canPage}>
+            Show more videos
+          </Button>
         </div>
       )}
     </>
@@ -131,7 +129,7 @@ function VideoCard({ video, onChange, busy, setBusy }: DecisionState & {
 }) {
   const [error, setError] = useState<string | null>(null);
   const [resolution, setResolution] = useState("");
-  const flagOpen = matches(video, "flagged");
+  const flagOpen = hasOpenFlag(video);
 
   async function act(fn: string, input: object) {
     setBusy(true);
