@@ -199,14 +199,25 @@ export function ingestStore(database: () => Db = sharedDb): IngestStore {
         // A proposed chapter can already have reviewed tags, learner
         // progress or a lesson. Deleting it would also delete its tags.
         const starts = seeds.map((c) => c.startSeconds);
+        const obsolete = and(
+          eq(sections.videoId, video.id),
+          eq(sections.source, "chapter"),
+          eq(sections.status, "proposed"),
+          starts.length > 0 ? notInArray(sections.startSeconds, starts) : undefined,
+        );
+        // Tag reviews do not lock the video. Wait for in-flight decisions
+        // here so the DELETE sees them in a fresh READ COMMITTED snapshot.
+        await tx
+          .select({ sectionId: sectionTopics.sectionId })
+          .from(sectionTopics)
+          .innerJoin(sections, eq(sections.id, sectionTopics.sectionId))
+          .where(obsolete)
+          .for("update", { of: sectionTopics });
         await tx
           .delete(sections)
           .where(
             and(
-              eq(sections.videoId, video.id),
-              eq(sections.source, "chapter"),
-              eq(sections.status, "proposed"),
-              starts.length > 0 ? notInArray(sections.startSeconds, starts) : undefined,
+              obsolete,
               sql`not exists (select 1 from ${sectionTopics} where ${sectionTopics.sectionId} = ${sections.id} and ${sectionTopics.status} <> 'proposed')`,
               sql`not exists (select 1 from ${progress} where ${progress.sectionId} = ${sections.id})`,
               sql`not exists (select 1 from ${lessons} where ${lessons.sectionId} = ${sections.id})`,

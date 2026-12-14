@@ -17,6 +17,7 @@ const CHANNEL_URL = "https://www.youtube.com/channel";
 const BROWSE_URL = "https://www.youtube.com/youtubei/v1/browse";
 /** The tabs that list a channel's videos: live archives, and uploads. */
 const TABS = ["streams", "videos"] as const;
+type Tab = (typeof TABS)[number];
 /** A stop for a continuation loop gone wrong; a page holds 30 videos. */
 const MAX_PAGES = 200;
 const REQUEST_TIMEOUT_MS = 15_000;
@@ -36,6 +37,8 @@ export async function channelListing(channelId: string, options: ChannelListingO
     return options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
   };
   const ids = new Set<string>();
+  const advertised = new Set<Tab>();
+  const read = new Set<Tab>();
 
   for (const tab of TABS) {
     const url = `${CHANNEL_URL}/${channelId}/${tab}`;
@@ -43,12 +46,21 @@ export async function channelListing(channelId: string, options: ChannelListingO
     if (!response.ok) throw new Error(`YouTube channel page ${tab}: ${response.status}`);
     const page = parsePage(await response.text(), tab);
     if (page.channelId !== channelId) throw new Error(`YouTube channel page ${tab} is the page of ${page.channelId}`);
-    // A channel without this tab shows another one instead.
+    // A redirect is evidence of an absent tab only if neither page offers it.
+    for (const offered of page.advertised) advertised.add(offered);
     if (!page.tab) continue;
 
+    const seen = new Set<string>();
     let items = gridItems(page.tab, `${tab}, page 1`);
     for (let pages = 1; ; pages++) {
-      for (const video of items.videos) if (!video.membersOnly) ids.add(video.id);
+      // Overlap is fine, but every continuation must advance this tab,
+      // even when all the new videos are restricted to members.
+      const before = seen.size;
+      for (const video of items.videos) {
+        seen.add(video.id);
+        if (!video.membersOnly) ids.add(video.id);
+      }
+      if (seen.size === before) throw new Error(`YouTube channel page ${tab}, page ${pages}: no new videos`);
       if (!items.continuation) break;
       if (pages >= MAX_PAGES) throw new Error(`YouTube channel page ${tab}: more than ${MAX_PAGES} pages`);
       const more = await get(BROWSE_URL, {
@@ -63,6 +75,10 @@ export async function channelListing(channelId: string, options: ChannelListingO
       if (!more.ok) throw new Error(`YouTube channel page ${tab}, page ${pages + 1}: ${more.status}`);
       items = continuationItems(await more.json(), `${tab}, page ${pages + 1}`);
     }
+    read.add(tab);
+  }
+  for (const tab of advertised) {
+    if (!read.has(tab)) throw new Error(`YouTube channel page ${tab}: advertised tab was not read`);
   }
   return ids;
 }
@@ -70,12 +86,13 @@ export async function channelListing(channelId: string, options: ChannelListingO
 interface Page {
   channelId: string;
   clientVersion: string;
+  advertised: Tab[];
   /** The selected tab's content, or null when the channel has no such tab. */
   tab: unknown;
 }
 
 /** The channel and the listing tab of a channel page. Throws for any other page. */
-export function parsePage(html: string, tab: string): Page {
+export function parsePage(html: string, tab: Tab): Page {
   const data = /var ytInitialData = (\{.*?\});<\/script>/s.exec(html)?.[1];
   const clientVersion = /"INNERTUBE_CLIENT_VERSION":"([^"]+)"/.exec(html)?.[1];
   if (!data || !clientVersion) throw new Error(`YouTube channel page ${tab} is not a channel page`);
@@ -88,19 +105,23 @@ export function parsePage(html: string, tab: string): Page {
   const channelId = initial.metadata?.channelMetadataRenderer?.externalId;
   const tabs = initial.contents?.twoColumnBrowseResultsRenderer?.tabs;
   if (typeof channelId !== "string" || !Array.isArray(tabs)) throw new Error(`YouTube channel page ${tab} is not a channel page`);
-  const selected = tabs.map((t) => t.tabRenderer).find((t) => t?.selected);
-  const path = selected?.endpoint?.commandMetadata?.webCommandMetadata?.url;
-  if (typeof path !== "string") throw new Error(`YouTube channel page ${tab}: no tab is selected`);
-  if (!path.endsWith(`/${tab}`)) {
+  const links = tabs.map(({ tabRenderer }) => {
+    const url = tabRenderer?.endpoint?.commandMetadata?.webCommandMetadata?.url;
+    const path = url && new URL(url, CHANNEL_URL).pathname.replace(/\/$/, "");
+    return { path, selected: tabRenderer?.selected, content: tabRenderer?.content };
+  });
+  const selected = links.find((link) => link.selected);
+  if (!selected?.path) throw new Error(`YouTube channel page ${tab}: no tab is selected`);
+  const advertised = TABS.filter((name) => links.some((link) => link.path?.endsWith(`/${name}`)));
+  if (!selected.path.endsWith(`/${tab}`)) {
     // A channel without this tab shows another one instead. One that offers
     // it but shows another is a page we do not understand.
-    const offered = tabs.some((t) => t.tabRenderer?.endpoint?.commandMetadata?.webCommandMetadata?.url?.endsWith(`/${tab}`));
-    if (offered) throw new Error(`YouTube channel page ${tab}: the channel offers the tab, but another one is shown`);
-    return { channelId, clientVersion, tab: null };
+    if (advertised.includes(tab)) throw new Error(`YouTube channel page ${tab}: the channel offers the tab, but another one is shown`);
+    return { channelId, clientVersion, advertised, tab: null };
   }
   // Selected but empty is a page we do not understand, not an empty listing.
-  if (!selected?.content) throw new Error(`YouTube channel page ${tab}: the tab has no content`);
-  return { channelId, clientVersion, tab: selected.content };
+  if (!selected.content) throw new Error(`YouTube channel page ${tab}: the tab has no content`);
+  return { channelId, clientVersion, advertised, tab: selected.content };
 }
 
 interface Items {

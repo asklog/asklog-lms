@@ -6,10 +6,11 @@
  * withdrawn and, when a course uses it, flagged; and only one run runs at a
  * time.
  */
-import { and, eq } from "drizzle-orm";
-import { beforeEach, describe, expect, it } from "vitest";
+import { and, eq, sql } from "drizzle-orm";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "../src/db/client.js";
 import { channels, courseModules, courses, ingestRuns, lessons, progress, sections, sectionTopics, topics, users, videos } from "../src/db/schema.js";
+import { updateTopicSection } from "../src/functions/admin/topics.js";
 import { updateVideo } from "../src/functions/admin/videos.js";
 import { runIngest, type IngestContext } from "../src/ingest/ingest.js";
 import { IngestRunActiveError, ingestStore } from "../src/ingest/store.js";
@@ -232,6 +233,32 @@ describe("the streamer's decisions", () => {
     expect(remaining).toMatchObject(links.slice(0, 2));
   });
 
+  it.each(["approved", "rejected"] as const)("keeps a tag %s while chapter cleanup waits for its review", async (status) => {
+    const id = "vid00000001";
+    await run({ feed: feed([feedVideo(id)]) });
+    const chapters = await db().select().from(sections).orderBy(sections.startSeconds);
+    const [topic] = await db().insert(topics).values({ slug: "k3s", name: "k3s" }).returning();
+    const links = chapters.map((chapter) => ({ sectionId: chapter.id, topicId: topic!.id }));
+    await db().insert(sectionTopics).values(links);
+
+    const { cleanup } = await db().transaction(async (review) => {
+      await updateTopicSection(review, topic!.id, chapters[0]!.id, status);
+      const cleanup = run({ feed: feed([feedVideo(id, { description: "" })]) });
+      // Do not commit the review until Postgres confirms the other session is waiting on it.
+      await vi.waitFor(async () => {
+        const waiting = await review.execute(sql`
+          select 1 from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))
+        `);
+        expect(waiting.length).toBeGreaterThan(0);
+      }, { timeout: 5000 });
+      return { cleanup };
+    });
+    await cleanup;
+
+    expect(await db().select().from(sectionTopics)).toMatchObject([{ ...links[0], status }]);
+    expect((await sectionsOf(id)).map((chapter) => chapter.start)).toEqual([0]);
+  });
+
   it("keeps progress on a chapter that disappears", async () => {
     await run({ feed: feed([feedVideo("vid00000001")]) });
     const [chapter] = await db().select().from(sections).where(eq(sections.startSeconds, 300));
@@ -258,10 +285,23 @@ describe("the streamer's decisions", () => {
 });
 
 describe("a video that goes away", () => {
+  const firstPage = page("streams", [lockup("live0000001"), more("next")], CHANNEL);
+  const uploads = page("videos", [lockup("upload00001")], CHANNEL);
   it.each([
-    { name: "selected grid", items: [], pageNumber: 1 },
-    { name: "continuation", items: [lockup("live0000001"), more("next")], pageNumber: 2 },
-  ])("fails before catalog writes on an empty $name despite a nonempty Videos tab", async ({ items, pageNumber }) => {
+    { error: "streams, page 1: empty", streams: page("streams", [], CHANNEL), videos: uploads },
+    { error: "streams, page 2: empty", streams: firstPage, videos: uploads, next: [] },
+    { error: "streams, page 2: no new videos", streams: firstPage, videos: uploads, next: [lockup("live0000001")] },
+    {
+      error: "streams: advertised tab was not read",
+      streams: page("featured", [], CHANNEL),
+      videos: page("videos", [lockup("upload00001")], CHANNEL, ["streams"]),
+    },
+    {
+      error: "videos: advertised tab was not read",
+      streams: page("streams", [lockup("live0000001")], CHANNEL, ["videos"]),
+      videos: page("featured", [], CHANNEL),
+    },
+  ])("fails before catalog writes on $error", async ({ streams, videos: uploadsPage, next, error }) => {
     const id = "vid00000001";
     const source = { feed: feed([feedVideo(id)]) };
     await run(source);
@@ -269,22 +309,20 @@ describe("a video that goes away", () => {
     await run(source);
     await db().update(videos).set({ playbackConfirmedAt: clock, playbackConfirmedBy: "subham" });
     await db().update(sections).set({ transcriptText: "original" });
-    const before = await video(id);
-    const channelsBefore = await db().select().from(channels);
-    const { fetch } = serving({
-      streams: page("streams", items, CHANNEL),
-      videos: page("videos", [lockup("upload00001")], CHANNEL),
-    }, { next: [] });
+    const catalog = async () => ({
+      channels: await db().select().from(channels),
+      videos: await db().select().from(videos),
+      sections: await db().select().from(sections).orderBy(sections.startSeconds),
+    });
+    const before = await catalog();
+    const { fetch } = serving({ streams, videos: uploadsPage }, { next: next ?? [] });
     const nightly = run({
       feed: feed([feedVideo("upload00001")]),
       listPublic: (channel, signal) => channelListing(channel, { fetch, signal }),
     }, "reconcile");
 
-    await expect(nightly).rejects.toThrow(`streams, page ${pageNumber}: empty`);
-    expect(await db().select().from(channels)).toEqual(channelsBefore);
-    expect(await video("upload00001")).toBeUndefined();
-    expect(await video(id)).toEqual(before);
-    expect(await db().select({ text: sections.transcriptText }).from(sections)).toEqual(Array(3).fill({ text: "original" }));
+    await expect(nightly).rejects.toThrow(error);
+    expect(await catalog()).toEqual(before);
   });
 
   it("is withdrawn: unconfirmed, transcripts cleared, flagged when a course uses it", async () => {

@@ -23,6 +23,41 @@ describe("channelListing", () => {
     expect(requests).toEqual(["streams", "browse t1", "browse t2", "videos"]);
   });
 
+  it("allows overlap and counts new raw IDs per tab even when they are members-only or on the other tab", async () => {
+    const { fetch } = serving(
+      {
+        streams: page("streams", [lockup("live0000001"), more("live")], CHANNEL, ["videos"]),
+        videos: page("videos", [lockup("upload00001"), more("uploads")], CHANNEL, ["streams"]),
+      },
+      {
+        live: [lockup("live0000001"), lockup("members0001", "Members only")],
+        uploads: [lockup("upload00001"), lockup("live0000001")],
+      },
+    );
+
+    expect([...(await channelListing(CHANNEL, { fetch }))].sort()).toEqual(["live0000001", "upload00001"]);
+  });
+
+  it("recognizes advertised tab paths with a trailing slash or query string", async () => {
+    const { fetch } = serving({
+      streams: page("featured", []),
+      videos: page("videos", [lockup("upload00001")], CHANNEL, ["streams/?view=2"]),
+    });
+    await expect(channelListing(CHANNEL, { fetch })).rejects.toThrow("streams: advertised tab was not read");
+  });
+
+  it("refuses a replay of an earlier page even with a new continuation token", async () => {
+    const { fetch } = serving(
+      { streams: page("streams", [lockup("live0000001"), more("t1")]), videos: page("featured", []) },
+      {
+        t1: [lockup("live0000002"), more("t2")],
+        t2: [lockup("live0000001"), more("t3")],
+        t3: [lockup("live0000003")],
+      },
+    );
+    await expect(channelListing(CHANNEL, { fetch })).rejects.toThrow("streams, page 3: no new videos");
+  });
+
   it("skips a tab the channel does not have", async () => {
     // Without uploads, /videos shows the home tab.
     const { fetch } = serving({ streams: page("streams", [lockup("live0000001")]), videos: page("featured", [lockup("featured001")]) });
@@ -61,7 +96,7 @@ describe("an unrecognized listing is unknown, never empty", () => {
 
   it("refuses a page that offers the tab but shows another", async () => {
     // The Live tab is listed, but Featured comes back selected.
-    const html = page("featured", []).replace('"tabs":[', '"tabs":[{"tabRenderer":{"selected":false,"endpoint":{"commandMetadata":{"webCommandMetadata":{"url":"/@test/streams"}}}}},');
+    const html = page("featured", [], CHANNEL, ["streams"]);
     const { fetch } = serving({ streams: html });
 
     await expect(channelListing(CHANNEL, { fetch })).rejects.toThrow("streams: the channel offers the tab, but another one is shown");

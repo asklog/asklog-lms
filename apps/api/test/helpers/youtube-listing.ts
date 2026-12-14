@@ -14,13 +14,15 @@ export const lockup = (id: string, badge?: string) => ({
 export const more = (token: string) => ({ continuationItemRenderer: { continuationEndpoint: { continuationCommand: { token } } } });
 
 /** A channel page with `tab` selected, listing `items`. */
-export function page(tab: string, items: unknown[], channelId = CHANNEL): string {
+export function page(tab: string, items: unknown[], channelId = CHANNEL, otherTabs: string[] = []): string {
   const data = {
     metadata: { channelMetadataRenderer: { externalId: channelId } },
     contents: {
       twoColumnBrowseResultsRenderer: {
         tabs: [
-          { tabRenderer: { selected: false, endpoint: { commandMetadata: { webCommandMetadata: { url: "/@test/featured" } } } } },
+          ...["featured", ...otherTabs].map((name) => ({
+            tabRenderer: { selected: false, endpoint: { commandMetadata: { webCommandMetadata: { url: `/@test/${name}` } } } },
+          })),
           {
             tabRenderer: {
               selected: true,
