@@ -263,3 +263,9 @@
     padding: 32px 16px 48px;
   }
 }
+
+.fine a {
+  color: var(--text-2);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}

@@ -1,0 +1,52 @@
+.page {
+  padding-block: 48px 96px;
+}
+
+.lede {
+  margin-top: 12px;
+  max-width: 640px;
+  font-size: 18px;
+  line-height: 26px;
+}
+
+.body {
+  max-width: 640px;
+  margin-top: 40px;
+}
+
+.body h2 {
+  margin-top: 32px;
+}
+
+.body h2:first-child {
+  margin-top: 0;
+}
+
+.body p,
+.body ul {
+  margin-top: 8px;
+}
+
+.body ul {
+  padding-left: 20px;
+  list-style: disc;
+}
+
+.body li + li {
+  margin-top: 4px;
+}
+
+.body a {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+@media (max-width: 720px) {
+  .page {
+    padding-top: 24px;
+  }
+
+  .body {
+    margin-top: 24px;
+  }
+}

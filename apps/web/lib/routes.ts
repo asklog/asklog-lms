@@ -7,6 +7,7 @@ export const PUBLIC_ROUTES: { path: string; changeFrequency: "daily" | "weekly";
   { path: "/", changeFrequency: "daily", priority: 1 },
   { path: "/topics", changeFrequency: "weekly", priority: 0.8 },
   { path: "/courses", changeFrequency: "weekly", priority: 0.8 },
+  { path: "/privacy", changeFrequency: "weekly", priority: 0.2 },
 ];
 
 /**

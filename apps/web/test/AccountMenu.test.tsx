@@ -25,6 +25,13 @@ describe("AccountMenu", () => {
     );
   });
 
+  it("links a signed-in learner to what their account keeps", async () => {
+    session = { status: "signed-in", user: learner };
+    render(<AccountMenu />);
+    await userEvent.click(screen.getByRole("button", { name: "Account: Learner" }));
+    expect(screen.getByRole("link", { name: "Privacy" }).getAttribute("href")).toBe("/privacy");
+  });
+
   it("keeps the menu open and says so when signing out fails", async () => {
     session = { status: "signed-in", user: learner };
     signOut.mockResolvedValueOnce(false);

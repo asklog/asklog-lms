@@ -43,10 +43,11 @@ describe("search engines", () => {
   });
 
   it("gives each page its own address and none to the rest", async () => {
-    const [home, topics, courses, search, topic] = await Promise.all([
+    const [home, topics, courses, privacy, search, topic] = await Promise.all([
       import("@/app/page"),
       import("@/app/topics/page"),
       import("@/app/courses/page"),
+      import("@/app/privacy/page"),
       import("@/app/search/page"),
       import("@/app/topic/page"),
     ]);
@@ -56,6 +57,7 @@ describe("search engines", () => {
       [home, "/"],
       [topics, "/topics"],
       [courses, "/courses"],
+      [privacy, "/privacy"],
     ] as const) {
       expect(page.metadata.alternates).toEqual({ canonical: path });
       expect(page.metadata.openGraph).toMatchObject({ url: path });
