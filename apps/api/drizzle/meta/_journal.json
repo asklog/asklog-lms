@@ -15,6 +15,13 @@
       "when": 1797284225473,
       "tag": "0001_guided_courses",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797284947657,
+      "tag": "0002_guided_section_lookup",
+      "breakpoints": true
     }
   ]
 }

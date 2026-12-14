@@ -38,5 +38,8 @@ export interface Call {
   data?: unknown;
 }
 
+/** Maximum UTF-8 JSON body size for one request (including a batch envelope). */
+export const RPC_BODY_BYTES = 100 * 1024;
+
 /** Most calls one `POST /api` batch may carry. */
 export const MAX_BATCH_SIZE = 20;

@@ -1,9 +1,14 @@
 import { z } from "zod";
 import { COURSE_LESSONS_MAX, COURSE_MODULES_MAX } from "./admin-courses.js";
+import { RPC_BODY_BYTES } from "./envelope.js";
 
+// JSONB rejects both NUL and unpaired UTF-16 surrogates. The Unicode
+// regexp treats a well-formed surrogate pair as one code point.
+const plain = z.string().refine((value) => !value.includes("\0") && !/[\uD800-\uDFFF]/u.test(value),
+  "Use valid Unicode without null characters.");
 const id = z.uuid().toLowerCase();
 const slug = z.string().max(100).regex(/^[a-z0-9]+(-[a-z0-9]+)*$/);
-const title = z.string().trim().min(1).max(200);
+const title = plain.trim().min(1).max(200);
 const revision = z.int32().positive();
 const manual = z.strictObject({ method: z.literal("manual") });
 const checklist = z.strictObject({
@@ -12,7 +17,7 @@ const checklist = z.strictObject({
     .refine((items) => items.some((item) => item.required), "Require at least one item."),
 });
 const question = z.strictObject({
-  prompt: z.string().trim().min(1).max(1000),
+  prompt: plain.trim().min(1).max(1000),
   choices: z.array(title).min(2).max(10).refine((choices) => new Set(choices).size === choices.length, "Duplicate choices."),
 });
 const quiz = z.strictObject({
@@ -20,7 +25,7 @@ const quiz = z.strictObject({
   passCount: z.int().min(1).max(50),
   questions: z.array(question.extend({
     answer: z.int().nonnegative(),
-    hint: z.string().trim().max(500).optional(),
+    hint: plain.trim().max(500).optional(),
   }).refine((q) => q.answer < q.choices.length, "Choose an existing answer.")).min(1).max(50),
 }).refine((q) => q.passCount <= q.questions.length, "Pass count exceeds question count.");
 const rule = z.discriminatedUnion("method", [manual, checklist, quiz]);
@@ -31,7 +36,7 @@ const stepFields = {
   id, title, required: z.boolean(),
   gate: z.union([z.enum(["sequence", "open"]), id]),
 };
-const body = z.string().trim().min(1).max(10000);
+const body = plain.trim().min(1).max(10000);
 export const guidedStep = z.discriminatedUnion("kind", [
   z.strictObject({ ...stepFields, kind: z.literal("task"), body, rule }),
   z.strictObject({ ...stepFields, kind: z.literal("read"), body, rule }),
@@ -43,7 +48,7 @@ export type GuidedStep = z.infer<typeof guidedStep>;
 
 export const guidedDraft = z.strictObject({
   title,
-  description: z.string().trim().max(5000),
+  description: plain.trim().max(5000),
   modules: z.array(z.strictObject({ title, steps: z.array(guidedStep).max(COURSE_LESSONS_MAX) })).max(COURSE_MODULES_MAX),
 }).superRefine(({ modules }, ctx) => {
   const seen = new Set<string>();
@@ -66,7 +71,10 @@ export type GuidedDraft = z.infer<typeof guidedDraft>;
 export const guidedCreate = z.strictObject({ slug, title });
 export const guidedBySlug = z.strictObject({ slug });
 export const guidedPublish = z.strictObject({ slug, revision });
-export const guidedSave = guidedPublish.extend({ draft: guidedDraft });
+export const guidedSave = guidedPublish.extend({ draft: guidedDraft }).refine(
+  (input) => new TextEncoder().encode(JSON.stringify(input)).byteLength <= RPC_BODY_BYTES,
+  "The draft is too large. Shorten the course to fit the 100 KiB request limit.",
+);
 export const guidedAdminCourse = z.object({ slug, revision, publishedVersion: revision.nullable(), draft: guidedDraft });
 export const guidedAdminList = z.object({
   courses: z.array(guidedAdminCourse.omit({ draft: true }).extend({ title })),

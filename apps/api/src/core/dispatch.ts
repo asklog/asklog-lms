@@ -1,4 +1,4 @@
-import { MAX_BATCH_SIZE } from "@asklog-lms/contracts";
+import { MAX_BATCH_SIZE, RPC_BODY_BYTES } from "@asklog-lms/contracts";
 import express, { Router, type ErrorRequestHandler, type Request } from "express";
 import { z } from "zod";
 import { executeFunction } from "./execute.js";
@@ -59,7 +59,7 @@ export type ResolveCaller = (req: Request) => Promise<Caller | null>;
 export function rpcRouter(registry: Registry, resolveCaller: ResolveCaller): Router {
   const router = Router();
   // Parsed per route, so other routers (better-auth reads its own body) see the raw request.
-  const json = express.json({ limit: "100kb" });
+  const json = express.json({ limit: RPC_BODY_BYTES });
   /**
    * Who is signed in, or undefined when that cannot be told (the session
    * store is down): then no function runs, and the caller hears only

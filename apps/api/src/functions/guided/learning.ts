@@ -102,15 +102,21 @@ function learnerRule(rule: GuidedStep["rule"]): GuidedContent["rule"] {
   };
 }
 
+function inClip(clip: { startSeconds: number; endSeconds: number | null; duration: number | null }, seconds: number) {
+  return seconds >= clip.startSeconds && seconds <= (clip.endSeconds ?? clip.duration!);
+}
+
 export function openStep(db: Db, userId: string, input: StepRequest): Promise<GuidedContent> {
   return db.transaction(async (tx) => {
     const session = await load(tx, userId, input);
     const step = unlocked(session, input.stepId);
     const record = session.records.get(step.id);
+    const section = step.kind === "section" ? session.media.get(step.sectionId) : undefined;
+    const seconds = record?.positionSeconds;
+    const positionSeconds = section && seconds != null && inClip(section, seconds) ? seconds : null;
     return {
       ...stepSummary(step), body: step.body, rule: learnerRule(step.rule),
-      section: step.kind === "section" ? session.media.get(step.sectionId) : undefined,
-      positionSeconds: record?.positionSeconds ?? null, checked: record?.checked ?? [], done: !!record?.completedAt,
+      section, positionSeconds, checked: record?.checked ?? [], done: !!record?.completedAt,
     };
   });
 }
@@ -126,7 +132,6 @@ export function submit(db: Db, userId: string, input: GuidedSubmission): Promise
     const { rule } = step;
     const { action } = input;
     const previous = session.records.get(step.id);
-    if (previous?.completedAt && action.method !== "position") return { path: path(session), done: true };
 
     let change: Partial<Pick<typeof progress.$inferInsert, "checked" | "positionSeconds" | "completedAt">>;
     let feedback: Pick<GuidedResult, "score" | "hints"> = {};
@@ -134,7 +139,7 @@ export function submit(db: Db, userId: string, input: GuidedSubmission): Promise
       case "position": {
         if (step.kind !== "section") invalid();
         const clip = session.media.get(step.sectionId)!;
-        if (action.positionSeconds < clip.startSeconds || action.positionSeconds > (clip.endSeconds ?? clip.duration!)) invalid();
+        if (!inClip(clip, action.positionSeconds)) invalid();
         change = { positionSeconds: action.positionSeconds };
         break;
       }
@@ -154,7 +159,7 @@ export function submit(db: Db, userId: string, input: GuidedSubmission): Promise
           return action.answers[i] !== q.answer;
         });
         const score = rule.questions.length - missed.length;
-        if (score < rule.passCount) {
+        if (!previous?.completedAt && score < rule.passCount) {
           return { path: path(session), done: false, score, hints: missed.flatMap((q) => q.hint ? [q.hint] : []) };
         }
         feedback = { score };
@@ -165,6 +170,9 @@ export function submit(db: Db, userId: string, input: GuidedSubmission): Promise
         if (rule.method !== "manual") invalid();
         change = { completedAt: new Date() };
     }
+    // Only a valid submission can be a retry. Keep the original credit and
+    // ticks, but continue accepting playback positions on a revisit.
+    if (previous?.completedAt && action.method !== "position") return { path: path(session), done: true };
     const [row] = await tx.insert(progress).values({ userId, courseId: session.courseId, stepId: step.id, ...change })
       .onConflictDoUpdate({ target: [progress.userId, progress.courseId, progress.stepId], set: change }).returning();
     session.records.set(step.id, row!);

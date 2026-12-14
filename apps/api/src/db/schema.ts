@@ -578,7 +578,10 @@ export const guidedVersions = pgTable(
     outline: jsonb().$type<GuidedDraft>().notNull(),
     publishedAt: at().notNull().defaultNow(),
   },
-  (t) => [primaryKey({ columns: [t.courseId, t.version] })],
+  (t) => [
+    primaryKey({ columns: [t.courseId, t.version] }),
+    index("guided_versions_sections_idx").using("gin", sql`jsonb_path_query_array(${t.outline}, '$.modules[*].steps[*].sectionId')`),
+  ],
 );
 
 export const guidedEnrollments = pgTable(
@@ -591,6 +594,7 @@ export const guidedEnrollments = pgTable(
   },
   (t) => [
     primaryKey({ columns: [t.userId, t.courseId] }),
+    index("guided_enrollments_version_idx").on(t.courseId, t.version),
     foreignKey({
       columns: [t.courseId, t.version],
       foreignColumns: [guidedVersions.courseId, guidedVersions.version],

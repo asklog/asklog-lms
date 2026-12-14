@@ -1,3 +1,5 @@
+import { guidedSave, type StreamContent } from "@asklog-lms/contracts";
+import { emptyCounts, loadStreamContent, type PlaybackCheck } from "../src/content/load.js";
 import { randomUUID } from "node:crypto";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -217,4 +219,92 @@ it("checks live sections, bounds resume time and keeps media playback separate f
   expect(await call("guided/step", data)).toMatchObject(refused("CONFLICT"));
   expect(await call("guided/submit", { ...data, stepId: second.id, action: manual })).toMatchObject(refused("CONFLICT"));
   expect(await db().select().from(guidedProgress).where(eq(guidedProgress.stepId, second.id))).toHaveLength(0);
+});
+
+async function importedClip(slug: string, externalId: string) {
+  const content: StreamContent = {
+    video: {
+      externalId, title: "Source", description: "", durationSeconds: 3600, publishedAt: "2026-12-01T00:00:00Z",
+      thumbnailUrl: null, kind: "live",
+    },
+    sections: [{ startSeconds: 600, endSeconds: 3600, title: externalId, summary: null, transcript: null, topics: [] }],
+  };
+  const load = (check: PlaybackCheck = "public") => loadStreamContent(db(), content, emptyCounts(), {
+    channel: { externalId: "UCguidedchannel000000000", title: "Guided", handle: "@guided" }, check, now: new Date(),
+  });
+  await load();
+  const [section] = await db().select().from(sections).where(eq(sections.title, externalId));
+  const clip = { ...task, kind: "section", sectionId: section!.id };
+  await launch(slug, [clip]);
+  const action = { method: "position", positionSeconds: 3000 };
+  expect(await submit(slug, task.id, action)).toMatchObject({ status: "ok" });
+  return { content, load, clip, action };
+}
+
+it("retains the section identity and position when an older pinned clip leaves and returns to a file", async () => {
+  const slug = "restored";
+  const { content, load, clip, action } = await importedClip(slug, "restore0001");
+  await save(slug, [read], 2);
+  await publish(slug, 3);
+  const original = content.sections;
+  content.sections = [];
+  await load();
+  content.sections = original;
+  await load();
+  expect(await open(slug, task.id)).toMatchObject({ output: { section: { id: clip.sectionId }, positionSeconds: 3000 } });
+  expect(await submit(slug, task.id, action)).toMatchObject({ status: "ok" });
+});
+
+it.each([1200, null])("drops a stale position after a clip shortens to %s or its new duration", async (end) => {
+  const slug = "short-" + end;
+  const { content, load } = await importedClip(slug, end ? "shorten0001" : "shorten0002");
+  content.sections[0]!.endSeconds = end;
+  if (!end) content.video.durationSeconds = 1200;
+  await load();
+  expect((await open(slug, task.id)).output.positionSeconds).toBeNull();
+});
+
+it("flags a withdrawal affecting a guided course even when only a pinned version uses it", async () => {
+  const slug = "withdrawn";
+  const { load } = await importedClip(slug, "withdraw001");
+  await save(slug, [read], 2);
+  await publish(slug, 3);
+  await load("removed");
+  expect((await call("admin/videos", { filter: "flagged" })).output.videos).toContainEqual(expect.objectContaining({
+    externalId: "withdraw001", courses: [expect.objectContaining({ slug, status: "published" })],
+  }));
+});
+
+it("accepts the largest compact save request, including multibyte text, and refuses one extra byte", async () => {
+  const slug = "size";
+  await create(slug);
+  const steps = Array.from({ length: 11 }, () => ({ ...task, id: randomUUID(), body: "a".repeat(9000) }));
+  const data = { slug, revision: 1, draft: { ...draft(steps), description: "🌏" } };
+  data.draft.description += "b".repeat(100 * 1024 - Buffer.byteLength(JSON.stringify(data)));
+  const over = { ...data, draft: { ...data.draft, description: data.draft.description + "x" } };
+  expect(guidedSave.safeParse(data).success).toBe(true);
+  expect(await call("admin/guided-save", over)).toMatchObject(refused("INVALID_INPUT"));
+  expect(await call("admin/guided-save", data)).toMatchObject({ status: "ok" });
+  expect(guidedSave.safeParse(over).success).toBe(false);
+});
+
+it("rejects unrepresentable text with the field path before storing JSONB", async () => {
+  await create("unicode");
+  const result = await save("unicode", [{ ...task, body: "a\0b" }]);
+  expect(result).toMatchObject({ ...refused("INVALID_INPUT"), errorMessage: expect.stringContaining("modules.0.steps.0.body") });
+  const questions = [{ prompt: "Q", choices: ["a", "b"], hint: "\ud800", answer: 1 }];
+  const quiz = await save("unicode", [{ ...task, rule: { method: "quiz", passCount: 1, questions } }]);
+  expect(quiz).toMatchObject({ ...refused("INVALID_INPUT"), errorMessage: expect.stringContaining("questions.0.hint") });
+});
+
+it("checks methods and indices even on completed steps", async () => {
+  const slug = "retries";
+  const quiz = { method: "quiz", questions: [{ prompt: "Q", choices: ["a", "b"], answer: 0 }], passCount: 1 };
+  await launch(slug, [task, { ...read, rule: quiz }]);
+  await submit(slug, task.id, manual);
+  const answer = { method: "quiz", answers: [0] };
+  expect(await submit(slug, task.id, answer)).toMatchObject(refused("INVALID_INPUT"));
+  await submit(slug, read.id, answer);
+  expect(await submit(slug, read.id, { ...answer, answers: [2] })).toMatchObject(refused("INVALID_INPUT"));
+  expect((await submit(slug, read.id, answer)).output.done).toBe(true);
 });
