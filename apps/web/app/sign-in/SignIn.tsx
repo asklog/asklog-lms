@@ -335,7 +335,10 @@ export function SignIn() {
                 </form>
               )}
 
-              <p className={styles.fine}>Videos play from YouTube, so YouTube&apos;s own terms apply to playback.</p>
+              <p className={styles.fine}>
+                Videos play from YouTube, so YouTube&apos;s own terms apply to playback.{" "}
+                <Link href="/privacy">What signing in keeps</Link>
+              </p>
             </>
           )}
         </div>
