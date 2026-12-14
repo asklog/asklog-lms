@@ -1,7 +1,7 @@
 import type { IngestRunKind, IngestRunTrigger, PrivacyStatus, UnavailableReason, VideoKind } from "@asklog-lms/contracts";
 import { parseChapters, type ParsedChapter } from "./chapters.js";
 import { ingestContext } from "./config.js";
-import { FEED_SIZE, type EmbedStatus, type YouTubeFeed } from "./youtube/feed.js";
+import type { EmbedStatus, YouTubeFeed } from "./youtube/feed.js";
 
 /** A run still going after this long is stopped and recorded as failed. */
 export const RUN_DEADLINE_MS = 10 * 60 * 1000;
@@ -57,7 +57,7 @@ export interface IngestCounts {
 export interface IngestStore {
   upsertChannel(channel: { externalId: string; handle: string | null; title: string }): Promise<void>;
   /** Every stored video of the channel, and every video a course references. */
-  knownVideos(channelExternalId: string): Promise<{ externalId: string; publishedAt: Date | null }[]>;
+  knownVideos(channelExternalId: string): Promise<{ externalId: string; channelId: string; availability: "available" | "unavailable" }[]>;
   /**
    * Inserts or updates a video, stamping it as seen at `at`. Leaves the
    * streamer's own fields (exclusion, playback confirmation) alone, and
@@ -89,6 +89,7 @@ export interface IngestContext {
   /** The YouTube channel id ("UC..."). */
   channelId: string;
   feed: YouTubeFeed;
+  listPublic: (channelId: string, signal: AbortSignal) => Promise<Set<string>>;
   now?: () => Date;
   /** Defaults to RUN_DEADLINE_MS. */
   runDeadlineMs?: number;
@@ -145,29 +146,34 @@ async function launch(context: IngestContext, request: IngestRequest) {
 }
 
 /**
- * The channel's public RSS feed: its newest FEED_SIZE videos, each checked
- * with oEmbed. The YouTube Data API is never used (vision.md). The feed gives
- * no duration, so each video's last chapter section has no end (it plays to
- * the video's end) until a length is known.
- *
- * Reconcile rechecks stored videos the feed no longer lists. oEmbed answers
- * the same for public and unlisted videos, so only the feed proves a video
- * public, and only within its window: a video published since the feed's
- * oldest entry (or any video, when the feed lists the whole channel) that is
- * missing from it is not public. An older one cannot be checked from public
- * pages; it keeps its state unless oEmbed reports it gone.
+ * RSS supplies metadata for the newest videos. oEmbed alone cannot tell
+ * an unlisted video from a public one. Read each channel's public listing
+ * once, including continuations, before changing any catalog rows.
  */
 async function ingestFromFeed(context: IngestContext, kind: IngestKind, counts: IngestCounts, signal: AbortSignal): Promise<void> {
   const { store, channelId, feed } = context;
   const now = context.now ?? (() => new Date());
-
   const channel = await feed.getChannel(channelId, signal);
+  const inFeed = new Set(channel.videos.map((video) => video.id));
+  const known = kind === "reconcile" ? await store.knownVideos(channelId) : [];
+  const missing = known.filter((video) => !inFeed.has(video.externalId));
+  const listings = new Map<string, Set<string>>();
+  for (const id of new Set([channelId, ...missing.map((video) => video.channelId)])) {
+    signal.throwIfAborted();
+    const listing = await context.listPublic(id, signal);
+    // Never erase an entire channel's transcripts on an empty response.
+    if (listing.size === 0) throw new Error(`Empty public listing for ${id}`);
+    listings.set(id, listing);
+  }
+
+  const checks = [...channel.videos.map((video) => ({ externalId: video.id, channelId })), ...missing];
+  const statuses = await mapLimit(checks, EMBED_CHECKS_AT_ONCE, signal, async (video, checkSignal): Promise<Availability> => {
+    const status = fromEmbedStatus(await feed.embedStatus(video.externalId, checkSignal));
+    if (status.available && !listings.get(video.channelId)!.has(video.externalId)) return { available: false, reason: "unlisted" };
+    return status;
+  });
   signal.throwIfAborted();
   await store.upsertChannel({ externalId: channelId, handle: null, title: channel.title });
-
-  const statuses = await mapLimit(channel.videos, EMBED_CHECKS_AT_ONCE, signal, async (video, checkSignal) =>
-    fromEmbedStatus(await feed.embedStatus(video.id, checkSignal)),
-  );
   for (const [i, video] of channel.videos.entries()) {
     signal.throwIfAborted();
     const status = statuses[i]!;
@@ -182,8 +188,7 @@ async function ingestFromFeed(context: IngestContext, kind: IngestKind, counts: 
         thumbnailUrl: video.thumbnailUrl,
         viewCount: video.viewCount,
         kind: null,
-        // The feed lists public videos only.
-        privacyStatus: "public",
+        privacyStatus: !status.available && status.reason === "unlisted" ? "unlisted" : "public",
         embeddable: status.available || status.reason !== "not_embeddable",
         availability: status,
       },
@@ -193,27 +198,20 @@ async function ingestFromFeed(context: IngestContext, kind: IngestKind, counts: 
     count(counts, stored);
     // Chapters seed sections for any video YouTube plays, before its length is known.
     if (status.available) {
+      signal.throwIfAborted();
       const chapters = parseChapters(video.description, null);
       counts.sections += await store.saveChapterSections(video.id, chapters);
     }
   }
 
-  if (kind !== "reconcile") return;
-  const listed = new Set(channel.videos.map((video) => video.id));
-  const windowStart =
-    channel.videos.length < FEED_SIZE ? -Infinity : Math.min(...channel.videos.map((video) => video.publishedAt.getTime()));
-  const missing = (await store.knownVideos(channelId)).filter((video) => !listed.has(video.externalId));
-  const embeds = await mapLimit(missing, EMBED_CHECKS_AT_ONCE, signal, (video, checkSignal) =>
-    feed.embedStatus(video.externalId, checkSignal),
-  );
   for (const [i, video] of missing.entries()) {
     signal.throwIfAborted();
-    let status = fromEmbedStatus(embeds[i]!);
-    const inWindow = video.publishedAt !== null && video.publishedAt.getTime() >= windowStart;
-    if (status.available && inWindow) status = { available: false, reason: "unlisted" };
-    counts.checked++;
-    count(counts, status);
+    const status = statuses[channel.videos.length + i]!;
     if (!status.available) await store.markUnavailable(video.externalId, status.reason, now());
+    counts.checked++;
+    // An older video held for review or missing a length stays held.
+    if (status.available && video.availability === "available") counts.available++;
+    else counts.unavailable++;
   }
 }
 

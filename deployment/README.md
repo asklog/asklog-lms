@@ -203,10 +203,11 @@ and their chapter sections up to date and flags videos that can no longer
 play (`apps/api/src/ingest`). Each run is a row in `ingest_runs`, with its
 counts or its error; a second run while one is running is refused.
 
-- **Source:** the channel's public RSS feed (its newest 15 videos), each
-  checked with oEmbed. The YouTube Data API is never used, so no key or
-  Secret is involved. Videos older than the feed keep their state unless
-  oEmbed reports them gone (vision.md).
+- The public RSS feed supplies the newest 15 videos. Each video must
+  appear on its channel's public Live or Videos tab and pass oEmbed.
+  Reconciliation checks older videos and course videos too. A failed or
+  empty listing stops the run before catalog changes. No YouTube API key
+  is needed.
 - **Login:** the api's own, `asklog` (rows only). Its pods carry their own
   label, `app: asklog-lms-ingest`, so the api's Service never routes to them.
 - **Run it now:** `kubectl -n asklog-lms create job --from=cronjob/asklog-lms-ingest ingest-now`,

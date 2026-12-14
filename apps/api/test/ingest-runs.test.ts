@@ -29,17 +29,16 @@ class MemoryStore implements IngestStore {
   videos = new Map<string, VideoSnapshot & { lastSeenAt: Date }>();
   sections = new Map<string, ParsedChapter[]>();
   runs: { id: string; kind: string; trigger: string; finished?: { counts: IngestCounts; error: string | null } }[] = [];
-  /** Course videos from outside the channel listing. */
-  courseVideoIds: string[] = [];
 
   async upsertChannel(channel: { externalId: string; handle: string | null; title: string }) {
     this.channels.set(channel.externalId, { handle: channel.handle, title: channel.title });
   }
   async knownVideos() {
-    return [
-      ...[...this.videos.values()].map((v) => ({ externalId: v.externalId, publishedAt: v.publishedAt })),
-      ...this.courseVideoIds.filter((id) => !this.videos.has(id)).map((id) => ({ externalId: id, publishedAt: null })),
-    ];
+    return [...this.videos.values()].map((v) => ({
+      externalId: v.externalId,
+      channelId: CHANNEL,
+      availability: v.availability.available ? "available" as const : "unavailable" as const,
+    }));
   }
   async saveVideo(_channel: string, video: VideoSnapshot, at: Date) {
     const stored = this.videos.get(video.externalId);
@@ -91,7 +90,10 @@ function fakeFeed(videos: FeedVideo[], embed: Record<string, EmbedStatus> = {}) 
 }
 
 function context(store: MemoryStore, feed = fakeFeed([])): IngestContext {
-  return { store, channelId: CHANNEL, feed, now: () => NOW };
+  return {
+    store, channelId: CHANNEL, feed, now: () => NOW,
+    listPublic: async () => new Set(["other", ...(await feed.getChannel(CHANNEL)).videos.map((v) => v.id)]),
+  };
 }
 
 const nightly = { kind: "reconcile", trigger: "nightly", triggeredBy: null } as const;
@@ -158,8 +160,7 @@ describe("ingest from the RSS feed", () => {
     const store = new MemoryStore();
     await runIngest(manualSync, context(store, fakeFeed([feedVideo("a"), feedVideo("b"), feedVideo("c")])));
 
-    // The feed lists the whole channel (fewer than FEED_SIZE videos), so a
-    // video missing from it is not public, even when oEmbed still plays it.
+    // Only a is still listed publicly, though c still embeds.
     const later = fakeFeed([feedVideo("a")], { b: "removed", c: "embeddable" });
     await runIngest(nightly, context(store, later));
 
@@ -167,17 +168,28 @@ describe("ingest from the RSS feed", () => {
     expect(store.videos.get("c")?.availability).toEqual({ available: false, reason: "unlisted" });
   });
 
-  it("reconcile treats a video missing from the feed's window as not public, and leaves older ones", async () => {
+  it("checks older videos against the public listing beyond the feed window", async () => {
     const store = new MemoryStore();
     // Stored earlier: one inside today's window (Nov 20 .. Dec 1), one older.
     await runIngest(manualSync, context(store, fakeFeed([feedVideo("inside", new Date("2026-11-25T18:00:00Z")), feedVideo("older", new Date("2026-11-01T18:00:00Z"))])));
 
     // Both are gone from a full feed, and oEmbed still embeds both.
-    await runIngest(nightly, context(store, fakeFeed(fullFeed("new"))));
+    const fresh = fullFeed("new");
+    const current = context(store, fakeFeed(fresh));
+    current.listPublic = async () => new Set(["inside", ...fresh.map((v) => v.id)]);
+    await runIngest(nightly, current);
 
-    expect(store.videos.get("inside")?.availability).toEqual({ available: false, reason: "unlisted" });
-    // Older than the feed reaches: nothing proves it is not public.
-    expect(store.videos.get("older")?.availability).toEqual({ available: true, confirmed: false });
+    expect(store.videos.get("inside")?.availability).toEqual({ available: true, confirmed: false });
+    expect(store.videos.get("older")?.availability).toEqual({ available: false, reason: "unlisted" });
+  });
+
+  it("leaves the catalog alone on an empty public listing", async () => {
+    const store = new MemoryStore();
+    const current = context(store, fakeFeed([feedVideo("a")]));
+    await runIngest(manualSync, current);
+    current.listPublic = async () => new Set();
+    await expect(runIngest(nightly, current)).rejects.toThrow("Empty public listing");
+    expect(store.videos.get("a")?.availability).toEqual({ available: true, confirmed: false });
   });
 });
 

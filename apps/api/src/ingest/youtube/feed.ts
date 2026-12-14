@@ -34,7 +34,7 @@ const parser = new XMLParser({
  * The key-free way to see a channel: its RSS feed and oEmbed. It is a first
  * pass only. The feed lists just the newest 15 videos, without duration or
  * live/upload kind, and oEmbed tells only whether a video can be embedded.
- * The YouTube Data API (`YouTubeClient`) replaces it once a key is set.
+ * The public channel listing supplies the separate visibility check.
  */
 export class YouTubeFeed {
   readonly #fetch: typeof fetch;
