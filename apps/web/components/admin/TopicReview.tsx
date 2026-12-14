@@ -27,24 +27,6 @@ const PAGE = 50;
 /** Topics the agents proposed: approve, reject or rename each, and each section tagged with it. */
 export function TopicReview() {
   const [filter, setFilter] = useState<ReviewStatus | undefined>("proposed");
-  const [pages, setPages] = useState(1);
-  const loaded = useLoad(
-    () => adminCall<AdminTopicsOutput>("topics", { status: filter, limit: PAGE, offset: (pages - 1) * PAGE }),
-    [filter, pages],
-  );
-  // Pages add up here, and changes are kept as the api answers them, so a decision shows at once.
-  const [topics, setTopics] = useState<AdminTopic[]>([]);
-  // The answer itself, not the hook's result (a new object each render), says when a page arrived.
-  const answer = loaded.status === "ready" ? loaded.data : undefined;
-  useEffect(() => {
-    if (!answer) return;
-    const page = answer.topics;
-    setTopics((shown) => (pages === 1 ? page : [...shown, ...page.filter((x) => !shown.some((s) => s.id === x.id))]));
-    // `pages` is read with the answer, not watched.
-  }, [answer]);
-
-  const replace = (topic: AdminTopic) => setTopics((all) => all.map((t) => (t.id === topic.id ? topic : t)));
-
   return (
     <>
       <div className={styles.toolbar} role="group" aria-label="Show topics">
@@ -52,23 +34,46 @@ export function TopicReview() {
           <FilterChip
             key={f.label}
             selected={filter === f.value}
-            onClick={() => {
-              setFilter(f.value);
-              setPages(1);
-              setTopics([]);
-            }}
+            onClick={() => setFilter(f.value)}
           >
             {f.label}
           </FilterChip>
         ))}
       </div>
+      <TopicList key={filter ?? "all"} filter={filter} />
+    </>
+  );
+}
+
+function TopicList({ filter }: { filter: ReviewStatus | undefined }) {
+  const [page, setPage] = useState({ offset: 0 });
+  const loaded = useLoad(
+    () => adminCall<AdminTopicsOutput>("topics", { status: filter, limit: PAGE, offset: page.offset }),
+    [filter, page],
+  );
+  const [topics, setTopics] = useState<AdminTopic[]>([]);
+  const answer = loaded.status === "ready" ? loaded.data : undefined;
+  useEffect(() => {
+    if (!answer) return;
+    setTopics((shown) => [...shown, ...answer.topics.filter((x) => !shown.some((s) => s.id === x.id))]);
+  }, [answer]);
+
+  const replace = (topic: AdminTopic) => setTopics((all) => all.map((t) => (t.id === topic.id ? topic : t)));
+
+  // Keep reviewed cards visible, but only skip rows still in the server's list.
+  function more() {
+    setPage({ offset: topics.filter((topic) => !filter || topic.status === filter).length });
+  }
+
+  return (
+    <>
       {loaded.status === "loading" && topics.length === 0 && <LoadingState label="Loading topics" />}
       {loaded.status === "error" && (
         <ErrorState title="The topics could not load" actions={<Button onClick={loaded.retry}>Try again</Button>}>
           {failureText(loaded.error)}
         </ErrorState>
       )}
-      {loaded.status === "ready" && topics.length === 0 && (
+      {answer?.topics.length === 0 && topics.length === 0 && (
         <EmptyState title={filter === "proposed" ? "Nothing to review" : "No topics here"}>
           {filter === "proposed" ? "Every proposed topic has a decision." : "No topic is in this state."}
         </EmptyState>
@@ -82,7 +87,7 @@ export function TopicReview() {
       )}
       {loaded.status === "ready" && loaded.data.page.hasMore && (
         <div className={styles.toolbar} style={{ marginTop: 20 }}>
-          <Button onClick={() => setPages((n) => n + 1)}>Show more topics</Button>
+          <Button onClick={more}>Show more topics</Button>
         </div>
       )}
     </>
@@ -115,6 +120,7 @@ function TopicCard({ topic, onChange }: { topic: AdminTopic; onChange: (topic: A
   }
 
   async function decideSection(section: AdminTopicSection, status: "approved" | "rejected") {
+    setBusy(true);
     setError(null);
     try {
       const updated = await adminCall<AdminTopicSection>("topic-section-update", {
@@ -125,6 +131,8 @@ function TopicCard({ topic, onChange }: { topic: AdminTopic; onChange: (topic: A
       onChange({ ...topic, sections: topic.sections.map((s) => (s.sectionId === updated.sectionId ? updated : s)) });
     } catch (e) {
       setError(failureText(e));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -217,6 +225,7 @@ function TopicCard({ topic, onChange }: { topic: AdminTopic; onChange: (topic: A
                     size="sm"
                     variant="ghost"
                     onClick={() => decideSection(section, "rejected")}
+                    disabled={busy}
                     aria-label={`Reject ${section.sectionTitle} under ${topic.name}`}
                   >
                     Reject
@@ -227,7 +236,7 @@ function TopicCard({ topic, onChange }: { topic: AdminTopic; onChange: (topic: A
                     size="sm"
                     variant="soft"
                     onClick={() => decideSection(section, "approved")}
-                    disabled={topic.status === "rejected"}
+                    disabled={busy || topic.status === "rejected"}
                     aria-label={`Approve ${section.sectionTitle} under ${topic.name}`}
                     title={topic.status === "rejected" ? "Approve the topic first" : undefined}
                   >

@@ -1,41 +1,45 @@
 "use client";
 
 import type { AdminSessionOutput } from "@asklog-lms/contracts";
-import { usePathname } from "next/navigation";
-import type { ReactNode } from "react";
+import { usePathname, useSearchParams } from "next/navigation";
+import { useEffect, type ReactNode } from "react";
 import { Button } from "@/components/ui/Button";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/States";
-import { AdminError, adminCall, failureText } from "@/lib/admin";
+import { AdminError, adminCall, failureText, onAdminRefusal } from "@/lib/admin";
+import { signInHref, useSession } from "@/lib/auth";
 import { useLoad } from "@/lib/useLoad";
 
-/**
- * Shows the admin only to the admin. It asks the api (`admin/session`),
- * which decides; anyone else sees a sign-in prompt or a refusal, and no
- * admin call they could make would answer them either.
- */
+const checking = <LoadingState label="Checking your account" rows={2} />;
+
+/** The header can sign out or switch accounts without unmounting this layout. */
 export function AdminGate({ children }: { children: ReactNode }) {
-  const path = usePathname();
-  const session = useLoad(() => adminCall<AdminSessionOutput>("session"), []);
-
-  if (session.status === "loading") return <LoadingState label="Checking your account" rows={2} />;
-  if (session.status === "ready") return children;
-
-  const code = session.error instanceof AdminError ? session.error.code : undefined;
-  if (code === "UNAUTHENTICATED") {
+  const session = useSession();
+  if (session.status === "loading") return checking;
+  if (session.status === "signed-out") return <SignIn />;
+  if (session.status === "unknown") {
     return (
-      <EmptyState
-        title="Sign in to open the admin"
-        actions={
-          <Button variant="ink" href={`/sign-in?next=${encodeURIComponent(path)}`}>
-            Sign in
-          </Button>
-        }
-      >
-        The admin is for the streamer&apos;s account.
-      </EmptyState>
+      <ErrorState title="Could not check your account" actions={<Button onClick={session.retry}>Try again</Button>}>
+        Check your connection and try again.
+      </ErrorState>
     );
   }
-  if (code === "FORBIDDEN") {
+  return (
+    <CheckAdmin key={session.user.id} userId={session.user.id}>
+      {children}
+    </CheckAdmin>
+  );
+}
+
+/** Only mount the pages after the API has authorized this specific account. */
+function CheckAdmin({ userId, children }: { userId: string; children: ReactNode }) {
+  const session = useLoad(() => adminCall<AdminSessionOutput>("session"), [userId]);
+  useEffect(() => onAdminRefusal(session.retry), [session.retry]);
+  if (session.status === "loading") return checking;
+  if (session.status === "ready" && session.data?.role === "admin" && session.data.id === userId) return children;
+
+  const error = session.status === "error" ? session.error : undefined;
+  if (error instanceof AdminError && error.code === "UNAUTHENTICATED") return <SignIn />;
+  if (session.status === "ready" || (error instanceof AdminError && error.code === "FORBIDDEN")) {
     return (
       <EmptyState title="This area is for the streamer only" actions={<Button href="/">Go to the home page</Button>}>
         You are signed in, but this account cannot open the admin.
@@ -44,7 +48,24 @@ export function AdminGate({ children }: { children: ReactNode }) {
   }
   return (
     <ErrorState title="The admin could not load" actions={<Button onClick={session.retry}>Try again</Button>}>
-      {failureText(session.error)}
+      {failureText(error)}
     </ErrorState>
+  );
+}
+
+function SignIn() {
+  const path = usePathname();
+  const query = useSearchParams().toString();
+  return (
+    <EmptyState
+      title="Sign in to open the admin"
+      actions={
+        <Button variant="ink" href={signInHref(query ? `${path}?${query}` : path)}>
+          Sign in
+        </Button>
+      }
+    >
+      The admin is for the streamer&apos;s account.
+    </EmptyState>
   );
 }
