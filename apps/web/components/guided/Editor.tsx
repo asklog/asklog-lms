@@ -14,21 +14,38 @@ import s from "./Builder.module.css";
 
 // Next navigation can unmount the editor without unloading the document.
 // Keep incomplete drafts (including grading keys) in this tab's memory only.
-const localDrafts = new Map<string, { revision: number; draft: GuidedDraft }>();
+type LocalDraft = { revision: number; draft: GuidedDraft; conflict: string };
+const localDrafts = new Map<string, LocalDraft>();
+
+function warnBeforeUnload(event: BeforeUnloadEvent) {
+  event.preventDefault();
+  event.returnValue = true;
+}
+
+// The warning belongs to the pending drafts, even on another page in this tab.
+function remember(key: string, entry: LocalDraft) {
+  if (!localDrafts.size) window.addEventListener("beforeunload", warnBeforeUnload);
+  localDrafts.set(key, entry);
+}
+
+function forget(key: string, draft: GuidedDraft) {
+  if (localDrafts.get(key)?.draft !== draft) return;
+  localDrafts.delete(key);
+  if (!localDrafts.size) window.removeEventListener("beforeunload", warnBeforeUnload);
+}
 
 export function Editor({ adminId, initial, reload }: { adminId: string; initial: Course; reload: () => void }) {
   const key = JSON.stringify([adminId, initial.slug]);
-  const [restored] = useState(() => {
-    const entry = localDrafts.get(key);
-    return entry?.revision === initial.revision ? entry.draft : undefined;
-  });
-  const [course, setCourse] = useState(initial);
-  const [draft, setDraft] = useState(restored ?? initial.draft);
+  const [restored] = useState(() => localDrafts.get(key));
+  // Never rebase local edits onto a newer server revision implicitly.
+  const [course, setCourse] = useState(() => restored ? { ...initial, revision: restored.revision } : initial);
+  const [draft, setDraft] = useState(restored?.draft ?? initial.draft);
   const [selection, select] = useState<Selection>(null);
   const [mode, setMode] = useState<"edit" | "preview" | "publish">("edit");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [conflict, setConflict] = useState("");
+  const [error, setError] = useState<string | AdminError>("");
+  const [conflict, setConflict] = useState(restored?.conflict ||
+    (restored && restored.revision !== initial.revision ? "A newer draft is available." : ""));
   const panel = useRef<HTMLDivElement>(null);
   const alert = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -40,16 +57,6 @@ export function Editor({ adminId, initial, reload }: { adminId: string; initial:
   const module = selection && draft.modules[selection.module];
   const step = selection?.step !== undefined && module ? module.steps[selection.step] : undefined;
   const steps = draft.modules.flatMap((m) => m.steps);
-
-  useEffect(() => {
-    if (!dirty) return;
-    function warn(event: BeforeUnloadEvent) {
-      event.preventDefault();
-      event.returnValue = true;
-    }
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [dirty]);
 
   function choose(at: Selection) {
     select(at);
@@ -67,14 +74,14 @@ export function Editor({ adminId, initial, reload }: { adminId: string; initial:
   function change(edit: (copy: GuidedDraft) => void) {
     const copy = structuredClone(draft);
     edit(copy);
-    localDrafts.set(key, { revision: course.revision, draft: copy });
+    remember(key, { revision: course.revision, draft: copy, conflict });
     setDraft(copy);
     setError("");
   }
 
   function discard() {
     if (dirty && !window.confirm("Discard local edits and load the current draft?")) return;
-    localDrafts.delete(key);
+    forget(key, draft);
     reload();
   }
 
@@ -117,7 +124,7 @@ export function Editor({ adminId, initial, reload }: { adminId: string; initial:
   }
 
   async function save(publish: boolean) {
-    if (!check(publish)) return;
+    if (conflict || !check(publish)) return;
     setBusy(true);
     try {
       const { slug, revision } = course;
@@ -129,13 +136,22 @@ export function Editor({ adminId, initial, reload }: { adminId: string; initial:
       const saved = publish
         ? await adminCall<Course>("guided-publish", { slug, revision })
         : await adminCall<Course>("guided-save", input.data);
-      if (localDrafts.get(key)?.draft === draft) localDrafts.delete(key);
+      forget(key, draft);
       setCourse(saved);
       setDraft(saved.draft);
       setConflict("");
     } catch (e) {
-      if (e instanceof AdminError && e.code === "CONFLICT") setConflict(failureText(e));
-      else setError(failureText(e));
+      if (e instanceof AdminError && e.code === "CONFLICT") {
+        // Publication can also fail for a withdrawn clip. Allow a repair.
+        if (publish) {
+          setError(e);
+          return;
+        }
+        const message = failureText(e);
+        const entry = localDrafts.get(key);
+        if (entry?.draft === draft) entry.conflict = message;
+        setConflict(message);
+      } else setError(failureText(e));
     } finally {
       setBusy(false);
       setMode("edit");
@@ -159,8 +175,8 @@ export function Editor({ adminId, initial, reload }: { adminId: string; initial:
         </div>
         {mode === "edit" && <div className={s.actions}>
           <Button variant="ghost" icon="play" onClick={() => check(true) && setMode("preview")}>Preview</Button>
-          <Button disabled={!dirty} onClick={() => save(false)}>{busy ? "Saving…" : "Save draft"}</Button>
-          <Button variant="ink" disabled={dirty || course.publishedVersion === course.revision}
+          <Button disabled={!dirty || !!conflict} onClick={() => save(false)}>{busy ? "Saving…" : "Save draft"}</Button>
+          <Button variant="ink" disabled={dirty || !!conflict || course.publishedVersion === course.revision}
             onClick={() => check(true) && setMode("publish")}>Publish</Button>
         </div>}
         {mode === "preview" && <Button icon="chevronLeft" onClick={() => setMode("edit")}>Back to editor</Button>}
@@ -170,8 +186,14 @@ export function Editor({ adminId, initial, reload }: { adminId: string; initial:
         <Button onClick={discard}>Discard changes</Button>
       </div>}
       {(conflict || error) && <div role="alert" ref={alert} className={s.error}>
-        {conflict && <>{conflict}<Button onClick={discard}>Reload draft</Button></>}
-        {error && <p>{error}</p>}
+        {conflict && <>
+          <p>{conflict} Copy your unsaved changes from draft {course.revision} before reloading.</p>
+          <Button onClick={discard}>Reload draft</Button>
+        </>}
+        {error && (typeof error === "string" ? <p>{error}</p> : <>
+          <p>{failureText(error)}</p>
+          <Button onClick={discard}>Reload draft</Button>
+        </>)}
       </div>}
       {mode === "publish" && <section className={s.panel}>
         <h2 className="t-h3">Publish version {course.revision}?</h2>
