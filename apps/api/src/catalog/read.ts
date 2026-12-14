@@ -17,6 +17,7 @@ import type {
   LessonUnavailableReason,
   MatchPart,
   SearchOutput,
+  SectionOutput,
   SectionSummary,
   TopicOutput,
   TopicRef,
@@ -24,13 +25,14 @@ import type {
   VideoOutput,
   VideoSummary,
   StatsOutput,
+  VideoDigest,
   VideosOutput,
   searchInputSchema,
   topicInputSchema,
   videosInputSchema,
 } from "@asklog-lms/contracts";
 import { PAGE_OFFSET_MAX } from "@asklog-lms/contracts";
-import { and, asc, count, desc, eq, inArray, isNotNull, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, inArray, isNotNull, lt, sql, type SQL } from "drizzle-orm";
 import type { z } from "zod";
 import { ApiError } from "../core/errors.js";
 import { db, type Db } from "../db/client.js";
@@ -100,10 +102,13 @@ function spanSeconds(start: number, end: number | null, videoSeconds: number | n
 }
 
 /** Section rows with their videos, each given its visible topics. */
-async function withTopics(rows: { section: SectionRow; video: VideoRow }[]): Promise<SectionSummary[]> {
+/** What a read runs on: the pool, or a transaction's connection. */
+type Reader = Pick<Db, "select">;
+
+async function withTopics(rows: { section: SectionRow; video: VideoRow }[], q: Reader = db()): Promise<SectionSummary[]> {
   const ids = rows.map((r) => r.section.id);
   const tags = ids.length
-    ? await db()
+    ? await q
         .select({ sectionId: sectionTopics.sectionId, slug: topics.slug, name: topics.name })
         .from(sectionTopics)
         .innerJoin(topics, eq(topics.id, sectionTopics.topicId))
@@ -117,8 +122,8 @@ async function withTopics(rows: { section: SectionRow; video: VideoRow }[]): Pro
   }));
 }
 
-function visibleSections() {
-  return db()
+function visibleSections(q: Reader = db()) {
+  return q
     .select({ section: sectionColumns, video: videoColumns })
     .from(sections)
     .innerJoin(videos, eq(videos.id, sections.videoId));
@@ -259,7 +264,7 @@ export async function getTopic(input: z.output<typeof topicInputSchema>): Promis
     sql`exists (select 1 from ${sectionTopics} where ${sectionTopics.sectionId} = ${sections.id} and ${sectionTopics.topicId} = ${topic.id} and ${sectionTopics.status} = 'approved')`,
   );
 
-  const [parent, prerequisites, ladderRows, sectionRows, [stats], related, courseIds] = await Promise.all([
+  const [parent, prerequisites, ladderRows, sectionRows, related, courseIds, streamRows] = await Promise.all([
     topic.parentId
       ? db()
           .select({ slug: topics.slug, name: topics.name })
@@ -282,16 +287,6 @@ export async function getTopic(input: z.output<typeof topicInputSchema>): Promis
       .orderBy(sql`${videos.publishedAt} desc nulls last`, asc(sections.startSeconds), asc(sections.id))
       .limit(input.limit)
       .offset(input.offset),
-    db()
-      .select({
-        sections: count(),
-        videos: sql<number>`count(distinct ${videos.id})::int`,
-        totalSeconds: sql<number>`coalesce(sum(greatest(coalesce(${sections.endSeconds}, ${videos.durationSeconds}) - ${sections.startSeconds}, 0)), 0)::int`,
-        lastCoveredAt: sql<Date | null>`max(${videos.publishedAt})`.mapWith((value) => (value ? new Date(value) : null)),
-      })
-      .from(sections)
-      .innerJoin(videos, eq(videos.id, sections.videoId))
-      .where(tagged),
     relatedTopics(topic.id),
     db()
       .selectDistinct({ id: courseModules.courseId })
@@ -299,7 +294,29 @@ export async function getTopic(input: z.output<typeof topicInputSchema>): Promis
       .innerJoin(courseModules, eq(courseModules.id, lessons.moduleId))
       .innerJoin(sectionTopics, and(eq(sectionTopics.sectionId, lessons.sectionId), eq(sectionTopics.topicId, topic.id)))
       .where(eq(sectionTopics.status, "approved")),
+    // Every stream behind the topic, not only those of the first page of
+    // sections. The topic's stats are summed from these rows, so they always
+    // agree: as many streams as `stats.videos`, their counts adding up to `stats.sections`.
+    db()
+      .select({
+        ...videoColumns,
+        sectionCount: count(),
+        seconds: sql<number>`coalesce(sum(greatest(coalesce(${sections.endSeconds}, ${videos.durationSeconds}) - ${sections.startSeconds}, 0)), 0)::int`,
+      })
+      .from(sections)
+      .innerJoin(videos, eq(videos.id, sections.videoId))
+      .where(tagged)
+      .groupBy(videos.id)
+      .orderBy(sql`${videos.publishedAt} desc nulls last`, asc(videos.id)),
   ]);
+
+  const stats = {
+    sections: streamRows.reduce((n, row) => n + row.sectionCount, 0),
+    videos: streamRows.length,
+    totalSeconds: streamRows.reduce((n, row) => n + row.seconds, 0),
+    // Newest first, so the first dated stream is the newest.
+    lastCoveredAt: streamRows.find((row) => row.publishedAt !== null)?.publishedAt ?? null,
+  };
 
   const [ladder, sectionList, courseList] = await Promise.all([
     withTopics(ladderRows),
@@ -316,19 +333,15 @@ export async function getTopic(input: z.output<typeof topicInputSchema>): Promis
       category: topic.categorySlug && topic.categoryName ? { slug: topic.categorySlug, name: topic.categoryName } : null,
       parent,
     },
-    stats: {
-      sections: stats?.sections ?? 0,
-      videos: stats?.videos ?? 0,
-      totalSeconds: stats?.totalSeconds ?? 0,
-      lastCoveredAt: iso(stats?.lastCoveredAt ?? null),
-    },
+    stats: { ...stats, lastCoveredAt: iso(stats.lastCoveredAt) },
     prerequisites,
+    streams: streamRows.map(({ sectionCount, seconds: _seconds, ...video }) => ({ ...toVideo(video), sectionCount })),
     ladder,
     sections: sectionList,
     sectionsPage: {
       limit: input.limit,
       offset: input.offset,
-      hasMore: input.offset + sectionRows.length < (stats?.sections ?? 0) && nextPageReachable(input),
+      hasMore: input.offset + sectionRows.length < stats.sections && nextPageReachable(input),
     },
     related,
     courses: courseList,
@@ -495,6 +508,96 @@ export async function getCourse(input: { slug: string }): Promise<CourseOutput> 
 
 // catalog/video --------------------------------------------------------------
 
+// Video digests ----------------------------------------------------------------
+
+/** How many topics and highlights a digest names. */
+const DIGEST_SIZE = 3;
+
+/**
+ * What each video is about, from its own sections (VideoDigest). A topic's
+ * weight in a video is the video's sections on it times ln((N + 1) / n), where
+ * N videos have tagged sections and n of them have the topic: a topic on
+ * nearly every video ("Live Q&A") weighs little, one particular to this video
+ * a lot. Its highlights are its longest sections on its top topics, in the
+ * order they play; a video whose sections have no public topics yet (their
+ * tags still under review) takes its longest visible sections instead.
+ */
+async function videoDigests(videoIds: string[]): Promise<Map<string, VideoDigest>> {
+  const digests = new Map<string, VideoDigest>(videoIds.map((id) => [id, { topics: [], highlights: [] }]));
+  if (videoIds.length === 0) return digests;
+  const visibleTag = and(sectionVisible, topicTagVisible);
+  const [spread, [total], rows, own] = await Promise.all([
+    db()
+      .select({ slug: topics.slug, videos: sql<number>`count(distinct ${videos.id})::int` })
+      .from(sectionTopics)
+      .innerJoin(sections, eq(sections.id, sectionTopics.sectionId))
+      .innerJoin(videos, eq(videos.id, sections.videoId))
+      .innerJoin(topics, eq(topics.id, sectionTopics.topicId))
+      .where(visibleTag)
+      .groupBy(topics.slug),
+    db()
+      .select({ videos: sql<number>`count(distinct ${videos.id})::int` })
+      .from(sectionTopics)
+      .innerJoin(sections, eq(sections.id, sectionTopics.sectionId))
+      .innerJoin(videos, eq(videos.id, sections.videoId))
+      .innerJoin(topics, eq(topics.id, sectionTopics.topicId))
+      .where(visibleTag),
+    db()
+      .select({
+        videoId: sections.videoId,
+        sectionId: sections.id,
+        title: sections.title,
+        startSeconds: sections.startSeconds,
+        seconds: sql<number>`greatest(coalesce(${sections.endSeconds}, ${videos.durationSeconds}, ${sections.startSeconds}) - ${sections.startSeconds}, 0)::int`,
+        slug: topics.slug,
+        name: topics.name,
+      })
+      .from(sectionTopics)
+      .innerJoin(sections, eq(sections.id, sectionTopics.sectionId))
+      .innerJoin(videos, eq(videos.id, sections.videoId))
+      .innerJoin(topics, eq(topics.id, sectionTopics.topicId))
+      .where(and(visibleTag, inArray(sections.videoId, videoIds))),
+    // Every visible section of these videos, tagged or not, for highlights.
+    db()
+      .select({
+        videoId: sections.videoId,
+        sectionId: sections.id,
+        title: sections.title,
+        startSeconds: sections.startSeconds,
+        seconds: sql<number>`greatest(coalesce(${sections.endSeconds}, ${videos.durationSeconds}, ${sections.startSeconds}) - ${sections.startSeconds}, 0)::int`,
+      })
+      .from(sections)
+      .innerJoin(videos, eq(videos.id, sections.videoId))
+      .where(and(sectionVisible, inArray(sections.videoId, videoIds))),
+  ]);
+  const videosWith = new Map(spread.map((t) => [t.slug, t.videos]));
+  const all = total?.videos ?? 0;
+
+  for (const [videoId, digest] of digests) {
+    const mine = rows.filter((row) => row.videoId === videoId);
+    const counts = new Map<string, { name: string; sections: number }>();
+    for (const row of mine) {
+      const known = counts.get(row.slug);
+      counts.set(row.slug, { name: row.name, sections: (known?.sections ?? 0) + 1 });
+    }
+    const top = [...counts]
+      .map(([slug, { name, sections: n }]) => ({ slug, name, weight: n * Math.log((all + 1) / (videosWith.get(slug) ?? 1)) }))
+      .sort((a, b) => b.weight - a.weight || a.name.localeCompare(b.name))
+      .slice(0, DIGEST_SIZE);
+    const chosen = new Set(top.map((t) => t.slug));
+    const onTopics = new Set(mine.filter((row) => chosen.has(row.slug)).map((row) => row.sectionId));
+    // With no public topics, every visible section is a candidate.
+    const candidates = own.filter((row) => row.videoId === videoId && (onTopics.size === 0 || onTopics.has(row.sectionId)));
+    digest.topics = top.map(({ slug, name }) => ({ slug, name }));
+    digest.highlights = candidates
+      .sort((a, b) => b.seconds - a.seconds || a.startSeconds - b.startSeconds)
+      .slice(0, DIGEST_SIZE)
+      .sort((a, b) => a.startSeconds - b.startSeconds)
+      .map((s) => s.title);
+  }
+  return digests;
+}
+
 export async function getVideo(input: { id: string }): Promise<VideoOutput> {
   const [video] = await db()
     .select({ ...videoColumns, description: videos.description, chapters: videos.chapters })
@@ -505,10 +608,57 @@ export async function getVideo(input: { id: string }): Promise<VideoOutput> {
     .where(and(eq(sections.videoId, video.id), sectionVisible))
     .orderBy(asc(sections.startSeconds));
   const { description, chapters, ...summary } = video;
+  const [sectionList, digests] = await Promise.all([withTopics(rows), videoDigests([video.id])]);
   return {
-    video: { ...toVideo(summary), description, chapters },
-    sections: await withTopics(rows),
+    video: { ...toVideo(summary), description, chapters, digest: digests.get(video.id)! },
+    sections: sectionList,
   };
+}
+
+// catalog/section -------------------------------------------------------------
+
+/**
+ * A section for the player, with the sections around it in its stream. A
+ * section that is not approved, or whose video does not show, is NOT_FOUND,
+ * as if it did not exist.
+ */
+export async function getSection(
+  input: { id: string },
+  /** For tests: runs between reading the section and its neighbours. */
+  between?: () => Promise<void>,
+): Promise<SectionOutput> {
+  // One snapshot for every read, so a video withdrawn meanwhile cannot leave
+  // a visible section with its neighbours already gone.
+  return db().transaction(
+    async (tx) => {
+      const [anchor] = await tx
+        .select({ section: sectionColumns, video: videoColumns, transcript: sections.transcriptText })
+        .from(sections)
+        .innerJoin(videos, eq(videos.id, sections.videoId))
+        .where(and(eq(sections.id, input.id), sectionVisible));
+      if (!anchor) throw new ApiError("No such section.", "NOT_FOUND");
+      await between?.();
+      // The visible sections just before and after it: one row each way on the
+      // (video_id, start_seconds) index, where a start is unique within a video.
+      const sameVideo = and(eq(sections.videoId, anchor.video.id), sectionVisible);
+      const before = await visibleSections(tx)
+        .where(and(sameVideo, lt(sections.startSeconds, anchor.section.startSeconds)))
+        .orderBy(desc(sections.startSeconds))
+        .limit(1);
+      const after = await visibleSections(tx)
+        .where(and(sameVideo, gt(sections.startSeconds, anchor.section.startSeconds)))
+        .orderBy(asc(sections.startSeconds))
+        .limit(1);
+      const [section, ...around] = await withTopics([anchor, ...before, ...after], tx);
+      return {
+        section: section!,
+        previous: before.length ? around[0]! : null,
+        next: after.length ? around.at(-1)! : null,
+        transcript: anchor.transcript?.trim() || null,
+      };
+    },
+    { isolationLevel: "repeatable read", accessMode: "read only" },
+  );
 }
 
 // catalog/stats and catalog/videos -------------------------------------------
@@ -568,8 +718,10 @@ export async function listVideos(input: z.output<typeof videosInputSchema>): Pro
     .orderBy(sql`${videos.publishedAt} desc nulls last`, asc(videos.id))
     .limit(input.limit + 1)
     .offset(input.offset);
+  const page = rows.slice(0, input.limit);
+  const digests = await videoDigests(page.map((v) => v.id));
   return {
-    videos: rows.slice(0, input.limit).map(({ sectionCount: n, ...video }) => ({ ...toVideo(video), sectionCount: n })),
+    videos: page.map(({ sectionCount: n, ...video }) => ({ ...toVideo(video), sectionCount: n, digest: digests.get(video.id)! })),
     page: { limit: input.limit, offset: input.offset, hasMore: rows.length > input.limit && nextPageReachable(input) },
   };
 }

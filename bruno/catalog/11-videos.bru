@@ -24,6 +24,11 @@ tests {
       expect(video.kind).to.equal("live");
       expect(video.sectionCount).to.be.a("number");
     }
+    for (const video of videos) {
+      // What it covers, from its own sections: up to three topics and highlights.
+      expect(video.digest.topics.length).to.be.at.most(3);
+      expect(video.digest.highlights.length).to.be.at.most(3);
+    }
     const dates = videos.map((v) => v.publishedAt);
     expect(dates).to.eql([...dates].sort().reverse());
   });

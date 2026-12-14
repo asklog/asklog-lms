@@ -39,7 +39,8 @@ export function Topics() {
         </ErrorState>
       )}
       {state.status === "ready" && (
-        <div className={styles.grid}>
+        // One group (no categories yet) takes the full width, its topics in columns.
+        <div className={`${styles.grid} ${state.data.length === 1 ? styles.single : ""}`}>
           {state.data.map((c) => (
             <section key={c.slug} id={c.slug} className={styles.card} aria-labelledby={`${c.slug}-title`}>
               <div className={styles.head}>

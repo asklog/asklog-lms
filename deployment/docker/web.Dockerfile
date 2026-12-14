@@ -17,11 +17,11 @@ RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
     pnpm fetch --ignore-scripts
 
 # The site is static, so its addresses are fixed here and checked by
-# apps/web/next.config.mjs. SAMPLE_DATA=1 is the UI-only deploy: pages read
-# the built-in sample data until the api serves the catalog; set it to 0 then.
+# apps/web/next.config.mjs. Pages read the real catalog from the api;
+# NEXT_PUBLIC_SAMPLE_DATA=1 (built-in sample data) is for local development.
 ARG NEXT_PUBLIC_SITE_URL=https://learn.asklog.ai
 ARG NEXT_PUBLIC_API_URL=https://learn-api.asklog.ai
-ARG NEXT_PUBLIC_SAMPLE_DATA=1
+ARG NEXT_PUBLIC_SAMPLE_DATA=0
 ENV NEXT_PUBLIC_SITE_URL=$NEXT_PUBLIC_SITE_URL \
     NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL \
     NEXT_PUBLIC_SAMPLE_DATA=$NEXT_PUBLIC_SAMPLE_DATA

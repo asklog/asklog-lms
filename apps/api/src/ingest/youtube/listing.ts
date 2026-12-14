@@ -1,0 +1,161 @@
+/**
+ * The videos a channel lists publicly: what its public Live and Videos tabs
+ * show to anyone, read from the pages themselves and their "show more"
+ * continuations. It is evidence that a video is public and the channel's own:
+ * oEmbed answers the same for unlisted videos, and the RSS feed lists only
+ * the newest 15. Members-only videos are listed with a badge; they are left
+ * out. The YouTube Data API is never used (vision.md).
+ *
+ * Anything but the channel's own pages in the shape expected is an error,
+ * never a short listing: a missing video must not read as an unlisted one.
+ * Every item of a listing must be a video or the "show more" marker; an
+ * item of any other kind means YouTube changed its pages, and the listing
+ * is unknown.
+ */
+
+const CHANNEL_URL = "https://www.youtube.com/channel";
+const BROWSE_URL = "https://www.youtube.com/youtubei/v1/browse";
+/** The tabs that list a channel's videos: live archives, and uploads. */
+const TABS = ["streams", "videos"] as const;
+/** A stop for a continuation loop gone wrong; a page holds 30 videos. */
+const MAX_PAGES = 200;
+const REQUEST_TIMEOUT_MS = 15_000;
+
+export interface ChannelListingOptions {
+  fetch?: typeof fetch;
+  timeoutMs?: number;
+}
+
+/** The ids of the videos `channelId` lists publicly, members-only ones left out. */
+export async function channelListing(channelId: string, options: ChannelListingOptions = {}): Promise<Set<string>> {
+  const get = options.fetch ?? fetch;
+  const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const ids = new Set<string>();
+
+  for (const tab of TABS) {
+    const url = `${CHANNEL_URL}/${channelId}/${tab}`;
+    const response = await get(url, { headers: { "Accept-Language": "en" }, signal: AbortSignal.timeout(timeoutMs) });
+    if (!response.ok) throw new Error(`YouTube channel page ${tab}: ${response.status}`);
+    const page = parsePage(await response.text(), tab);
+    if (page.channelId !== channelId) throw new Error(`YouTube channel page ${tab} is the page of ${page.channelId}`);
+    // A channel without this tab shows another one instead.
+    if (!page.tab) continue;
+
+    let items = gridItems(page.tab, `${tab}, page 1`);
+    for (let pages = 1; ; pages++) {
+      for (const video of items.videos) if (!video.membersOnly) ids.add(video.id);
+      if (!items.continuation) break;
+      if (pages >= MAX_PAGES) throw new Error(`YouTube channel page ${tab}: more than ${MAX_PAGES} pages`);
+      const more = await get(BROWSE_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Accept-Language": "en" },
+        body: JSON.stringify({
+          context: { client: { clientName: "WEB", clientVersion: page.clientVersion, hl: "en" } },
+          continuation: items.continuation,
+        }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!more.ok) throw new Error(`YouTube channel page ${tab}, page ${pages + 1}: ${more.status}`);
+      items = continuationItems(await more.json(), `${tab}, page ${pages + 1}`);
+    }
+  }
+  return ids;
+}
+
+interface Page {
+  channelId: string;
+  clientVersion: string;
+  /** The selected tab's content, or null when the channel has no such tab. */
+  tab: unknown;
+}
+
+/** The channel and the listing tab of a channel page. Throws for any other page. */
+export function parsePage(html: string, tab: string): Page {
+  const data = /var ytInitialData = (\{.*?\});<\/script>/s.exec(html)?.[1];
+  const clientVersion = /"INNERTUBE_CLIENT_VERSION":"([^"]+)"/.exec(html)?.[1];
+  if (!data || !clientVersion) throw new Error(`YouTube channel page ${tab} is not a channel page`);
+  let initial: InitialData;
+  try {
+    initial = JSON.parse(data) as InitialData;
+  } catch {
+    throw new Error(`YouTube channel page ${tab} is not a channel page`);
+  }
+  const channelId = initial.metadata?.channelMetadataRenderer?.externalId;
+  const tabs = initial.contents?.twoColumnBrowseResultsRenderer?.tabs;
+  if (typeof channelId !== "string" || !Array.isArray(tabs)) throw new Error(`YouTube channel page ${tab} is not a channel page`);
+  const selected = tabs.map((t) => t.tabRenderer).find((t) => t?.selected);
+  const path = selected?.endpoint?.commandMetadata?.webCommandMetadata?.url;
+  if (typeof path !== "string") throw new Error(`YouTube channel page ${tab}: no tab is selected`);
+  if (!path.endsWith(`/${tab}`)) {
+    // A channel without this tab shows another one instead. One that offers
+    // it but shows another is a page we do not understand.
+    const offered = tabs.some((t) => t.tabRenderer?.endpoint?.commandMetadata?.webCommandMetadata?.url?.endsWith(`/${tab}`));
+    if (offered) throw new Error(`YouTube channel page ${tab}: the channel offers the tab, but another one is shown`);
+    return { channelId, clientVersion, tab: null };
+  }
+  // Selected but empty is a page we do not understand, not an empty listing.
+  if (!selected?.content) throw new Error(`YouTube channel page ${tab}: the tab has no content`);
+  return { channelId, clientVersion, tab: selected.content };
+}
+
+interface Items {
+  videos: { id: string; membersOnly: boolean }[];
+  continuation: string | null;
+}
+
+/** The items of a tab's grid. */
+function gridItems(tab: unknown, where: string): Items {
+  const contents = (tab as { richGridRenderer?: { contents?: unknown } } | null)?.richGridRenderer?.contents;
+  if (!Array.isArray(contents)) throw new Error(`YouTube channel page ${where}: not a video grid`);
+  return items(contents, where);
+}
+
+/** The items a "show more" request appended. */
+function continuationItems(body: unknown, where: string): Items {
+  const actions = (body as { onResponseReceivedActions?: unknown } | null)?.onResponseReceivedActions;
+  const appended = Array.isArray(actions)
+    ? actions.map((action) => (action as { appendContinuationItemsAction?: { continuationItems?: unknown } })?.appendContinuationItemsAction?.continuationItems)
+    : [];
+  if (appended.length !== 1 || !Array.isArray(appended[0])) throw new Error(`YouTube channel page ${where}: not a continuation`);
+  return items(appended[0], where);
+}
+
+/** Videos and the "show more" token; any other item makes the listing unknown. */
+function items(list: unknown[], where: string): Items {
+  const found: Items = { videos: [], continuation: null };
+  for (const [i, item] of list.entries()) {
+    const lockup = (item as { richItemRenderer?: { content?: { lockupViewModel?: { contentId?: unknown; contentType?: unknown } } } })
+      ?.richItemRenderer?.content?.lockupViewModel;
+    const token = (item as { continuationItemRenderer?: { continuationEndpoint?: { continuationCommand?: { token?: unknown } } } })
+      ?.continuationItemRenderer?.continuationEndpoint?.continuationCommand?.token;
+    if (lockup && lockup.contentType === "LOCKUP_CONTENT_TYPE_VIDEO" && typeof lockup.contentId === "string" && /^[A-Za-z0-9_-]{11}$/.test(lockup.contentId)) {
+      found.videos.push({ id: lockup.contentId, membersOnly: isMembersOnly(lockup) });
+    } else if (typeof token === "string" && token && i === list.length - 1) {
+      found.continuation = token;
+    } else {
+      throw new Error(`YouTube channel page ${where}: item ${i + 1} is not a video`);
+    }
+  }
+  return found;
+}
+
+function isMembersOnly(lockup: unknown): boolean {
+  const text = JSON.stringify(lockup);
+  return text.includes("MEMBERS_ONLY") || /"Members only"/i.test(text);
+}
+
+// The parts of ytInitialData that are read above.
+interface InitialData {
+  metadata?: { channelMetadataRenderer?: { externalId?: unknown } };
+  contents?: {
+    twoColumnBrowseResultsRenderer?: {
+      tabs?: {
+        tabRenderer?: {
+          selected?: boolean;
+          content?: unknown;
+          endpoint?: { commandMetadata?: { webCommandMetadata?: { url?: string } } };
+        };
+      }[];
+    };
+  };
+}

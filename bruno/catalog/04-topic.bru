@@ -20,6 +20,12 @@ tests {
     const out = res.body.output;
     expect(out.topic.slug).to.equal(bru.getVar("topicSlug"));
     expect(out.sectionsPage.hasMore).to.equal(out.sections.length < out.stats.sections);
-    for (const key of ["prerequisites", "ladder", "sections", "related", "courses"]) expect(out[key]).to.be.an("array");
+    for (const key of ["prerequisites", "streams", "ladder", "sections", "related", "courses"]) expect(out[key]).to.be.an("array");
+  });
+
+  test("lists every stream behind the topic, not only the first page's", function () {
+    const { streams, stats } = res.body.output;
+    expect(streams.length).to.equal(stats.videos);
+    expect(streams.reduce((n, s) => n + s.sectionCount, 0)).to.equal(stats.sections);
   });
 }

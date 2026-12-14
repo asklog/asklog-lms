@@ -106,6 +106,15 @@ describe("progress/mark", () => {
     expect((await call("progress/course", { slug: "ship-to-k3s" })).output.done).toEqual([lesson[3]]);
   });
 
+  it("sets done to the state asked for: twice is the same as once, and it answers what is stored", async () => {
+    expect(await call("progress/mark", { lessonId: lesson[0], done: true })).toEqual(ok({ done: true }));
+    expect(await call("progress/mark", { lessonId: lesson[0], done: true })).toEqual(ok({ done: true }));
+    expect((await call("progress/course", { slug: "ship-to-k3s" })).output.done).toEqual([lesson[0]]);
+    expect(await call("progress/mark", { lessonId: lesson[0], done: false })).toEqual(ok({ done: false }));
+    expect(await call("progress/mark", { lessonId: lesson[0], done: false })).toEqual(ok({ done: false }));
+    expect((await call("progress/course", { slug: "ship-to-k3s" })).output.done).toEqual([]);
+  });
+
   it("keeps each learner's progress their own", async () => {
     await call("progress/mark", { lessonId: lesson[1], done: true }, "ana");
     expect((await call("progress/course", { slug: "ship-to-k3s" }, "ben")).output).toEqual({ done: [], resume: null });

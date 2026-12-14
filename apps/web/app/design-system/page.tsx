@@ -26,7 +26,7 @@ export const metadata: Metadata = {
 
 /** The swatches: every token but those that only repeat another. */
 const COLOURS = (Object.keys(light) as (keyof Colors)[]).filter(
-  (k) => !["ink", "onInk", "thumb", "dangerSoft", "tealHover"].includes(k),
+  (k) => !["ink", "onInk", "thumb", "dangerSoft", "tealHover", "markTile", "markTrack"].includes(k),
 );
 
 const CONTRAST = [

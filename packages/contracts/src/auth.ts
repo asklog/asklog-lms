@@ -10,6 +10,9 @@ import { USER_ROLES } from "./catalog.js";
 /** Where the api serves sign-in. */
 export const AUTH_BASE_PATH = "/auth";
 
+/** Where the api says which ways of signing in are on; it answers even when sign-in is off. */
+export const AUTH_METHODS_PATH = `${AUTH_BASE_PATH}/methods`;
+
 export const AUTH_PROVIDERS = ["github", "google"] as const;
 export type AuthProvider = (typeof AUTH_PROVIDERS)[number];
 
@@ -26,6 +29,14 @@ export const sessionUserSchema = z.object({
   role: z.enum(USER_ROLES),
 });
 export type SessionUser = z.infer<typeof sessionUserSchema>;
+
+/** The ways of signing in the api has on: each needs its own keys, and none works without AUTH_SECRET. */
+export const signInMethodsSchema = z.object({
+  github: z.boolean(),
+  google: z.boolean(),
+  email: z.boolean(),
+});
+export type SignInMethods = z.infer<typeof signInMethodsSchema>;
 
 /** How long an emailed sign-in link works. */
 export const SIGN_IN_LINK_MINUTES = 15;

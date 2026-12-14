@@ -14,6 +14,11 @@ body:json {
   { "id": "{{videoId}}" }
 }
 
+script:post-response {
+  const section = res.body.output.sections[0];
+  if (section) bru.setVar("streamSectionId", section.id);
+}
+
 tests {
   test("answers the video with its chapters and sections", function () {
     expect(res.body.status).to.equal("ok");

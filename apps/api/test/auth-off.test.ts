@@ -10,7 +10,7 @@ import { functions } from "../src/functions/index.js";
 process.env.NODE_ENV = "production";
 process.env.AUTH_SECRET = "";
 
-it("answers 503 under /auth, signs no one in, and keeps the rest up", async () => {
+it("says sign-in is off, answers 503 to signing in, and keeps the rest up", async () => {
   const app = createApp({ functions, resolveCaller: getSessionUser, before: [webCors(), authRouter()] });
   app.get("/me", requireUser, (_req, res) => {
     res.json(res.locals.user);
@@ -21,7 +21,11 @@ it("answers 503 under /auth, signs no one in, and keeps the rest up", async () =
   const post = (path: string) =>
     fetch(base + path, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
   try {
-    const signIn = await fetch(`${base}/auth/get-session`);
+    const session = await fetch(`${base}/auth/get-session`);
+    expect(session.status).toBe(200);
+    expect(await session.json()).toBeNull();
+    expect(await (await fetch(`${base}/auth/methods`)).json()).toEqual({ github: false, google: false, email: false });
+    const signIn = await post("/auth/sign-in/magic-link");
     expect(signIn.status).toBe(503);
     expect(await signIn.json()).toEqual({ error: "sign_in_unavailable" });
     expect((await fetch(`${base}/health`)).status).toBe(200);

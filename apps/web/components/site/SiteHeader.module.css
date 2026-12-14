@@ -65,11 +65,6 @@
   margin-left: 0;
 }
 
-.avatarLink {
-  display: inline-flex;
-  border-radius: 50%;
-}
-
 @media (max-width: 720px) {
   .header {
     position: static;

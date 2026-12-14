@@ -5,7 +5,19 @@
  * section titles and times, transcript lines, topics, courses and progress
  * are samples shaped from the real stream topics (docs/design.md).
  */
-import type { Category, CourseProgress, CourseSummary, Level, Section, Stream, TopicRef } from "./types";
+import type {
+  Category,
+  CourseDetail,
+  CourseProgress,
+  CourseSummary,
+  Lesson,
+  LessonProgress,
+  Level,
+  Section,
+  Stream,
+  TopicRef,
+  TranscriptLine,
+} from "./types";
 
 const TITLE = "Vibe coding an app like a senior engineer";
 
@@ -163,7 +175,7 @@ const seeds: SectionSeed[] = [
   { id: "nov25-chat", stream: S.nov25, start: t(1, 38, 45), end: t(2, 5, 10), title: "Questions from chat", level: "beginner", topics: [T.buildInPublic], line: [t(1, 40), "Someone asks whether serverless Postgres solves this. Short answer: it moves the problem."] },
   { id: "nov25-n1", stream: S.nov25, start: t(2, 5, 10), end: t(2, 36, 30), title: "Fixing an N+1 in the invoices list", level: "intermediate", topics: [T.postgres, T.pagination], line: [t(2, 8, 45), "One query per invoice for its customer. Postgres is fast, but not two hundred round trips fast."] },
   { id: "nov25-first-run", stream: S.nov25, start: t(2, 36, 30), end: t(3, 2, 15), title: "Load test, first run", level: "intermediate", topics: [T.loadTesting], line: [t(2, 40), "Fifty users fine, a hundred fine, and then the error rate climbs."] },
-  { id: "nov25-too-many", stream: S.nov25, start: t(3, 2, 15), end: t(3, 11, 50), title: "\"Too many clients\" under a load test", level: "intermediate", topics: [T.postgres, T.loadTesting], line: [t(3, 4, 2), "...at two hundred virtual users Postgres says sorry, too many clients, so the pool is opening connections it never gives back..."] },
+  { id: "nov25-too-many", stream: S.nov25, start: t(3, 2, 15), end: t(3, 11, 50), title: "\"Too many clients\" under a load test", level: "intermediate", topics: [T.postgres, T.loadTesting], summary: "A k6 load test on the app's API hits Postgres' connection limit at about two hundred users. Subham reads the error, explains why raising max_connections only moves the wall, and puts pgBouncer in transaction mode in front.", line: [t(3, 4, 2), "...at two hundred virtual users Postgres says sorry, too many clients, so the pool is opening connections it never gives back..."] },
   { id: "nov25-transaction", stream: S.nov25, start: t(3, 11, 50), end: t(3, 48), title: "pgBouncer in transaction mode", level: "intermediate", topics: [T.pgbouncer, T.postgres], line: [t(3, 14, 20), "Transaction mode, twenty real connections, and the same three hundred users get zero errors."] },
   { id: "nov25-review", stream: S.nov25, start: t(3, 48), end: t(4, 30, 10), title: "Reviewing the agent's pull request", level: "intermediate", topics: [T.claudeCode, T.codex], line: [t(3, 52), "Read the diff like a reviewer who has to own it in production."] },
   { id: "nov25-wrap", stream: S.nov25, start: t(4, 30, 10), end: t(5, 5), title: "Wrap-up and what is next", level: "beginner", topics: [T.buildInPublic], line: [t(4, 33), "Next time: backups, and restoring them for real."] },
@@ -200,12 +212,6 @@ export const sections: FixtureSection[] = seeds.map((s) => ({
 }));
 
 export const sectionById = (id: string) => sections.find((s) => s.id === id);
-
-export const streamSummaries: Record<string, string> = {
-  "yXexD_tbW-c":
-    "The app's invoices API, live: cursor pagination for GET /invoices without breaking ?page, then structured error codes on every 4xx response.",
-  "g8xYFPCz1gY": "A k6 load test on the app's API until Postgres runs out of connections, then pgBouncer in transaction mode.",
-};
 
 export const courses: CourseSummary[] = [
   {
@@ -287,3 +293,121 @@ export const overview = { streams: 29, totalSeconds: 143 * 3600, sections: 412 }
 
 /** Sections the sample learner has watched. */
 export const watched = ["oct23-own-server", "oct23-serverless", "nov25-first-run", "nov25-migration"];
+
+// ---------------------------------------------------------------------------
+// The Postgres course in full, for the course page and the player. Its
+// lessons are the sections above, a course video, and one lesson whose
+// stream was withdrawn, so every lesson state shows.
+// ---------------------------------------------------------------------------
+
+function sectionLesson(number: number, sectionId: string): Lesson {
+  const section = sectionById(sectionId)!;
+  return { kind: "section", id: `lesson-${number}`, title: section.title, section };
+}
+
+export const courseDetails: CourseDetail[] = [
+  {
+    ...courses[0]!,
+    shortTitle: "Postgres in production",
+    goal:
+      "Why serverless runs Postgres out of connections, how pgBouncer fixes it, and how to run the database on its own server with roles, backups and regions. No AWS managed services. All of it built live on stream.",
+    level: "beginner",
+    levelTo: "intermediate",
+    publishedAt: "2026-11-20",
+    updatedAt: "2026-11-26",
+    outcomes: [
+      "pgBouncer pooling in front of Postgres",
+      "The database on its own server, apps on K3s",
+      "Roles you own, without RLS sprawl",
+      "Backups you have restored at least once",
+      "A 100-user app hosted for under $10 a month",
+    ],
+    modules: [
+      {
+        id: "why",
+        title: "Why Postgres runs out",
+        lessons: [
+          {
+            kind: "video",
+            id: "lesson-1",
+            title: courseVideos.serverless.title,
+            video: courseVideos.serverless,
+            summary:
+              "Serverless opens a new Postgres connection for every request, and Postgres only has so many to give. How Subham runs Postgres in production: pgBouncer in front, the database on its own server, and no AWS managed services. Cut from a live build.",
+            level: "beginner",
+            cutFrom: streams.oct23,
+            chapters: [
+              { startSeconds: 0, title: "Intro" },
+              { startSeconds: t(0, 1, 59), title: "The database gets its own server" },
+              { startSeconds: t(0, 2, 42), title: "Why I skip AWS managed services" },
+              { startSeconds: t(0, 4, 8), title: "A 100-user app for under $10" },
+              { startSeconds: t(0, 5, 49), title: "RLS or your own RBAC?" },
+              { startSeconds: t(0, 6, 39), title: "Serving the nearest region" },
+            ],
+          },
+          sectionLesson(2, "oct23-own-server"),
+          sectionLesson(3, "oct23-hosting"),
+        ],
+      },
+      {
+        id: "pooling",
+        title: "Pooling",
+        lessons: [
+          sectionLesson(4, "oct23-pgbouncer"),
+          sectionLesson(5, "oct23-pool-modes"),
+          sectionLesson(6, "nov25-too-many"),
+        ],
+      },
+      {
+        id: "access",
+        title: "Access and roles",
+        lessons: [
+          sectionLesson(7, "oct18-rbac"),
+          sectionLesson(8, "oct18-jwt"),
+          {
+            kind: "unavailable",
+            id: "lesson-9",
+            title: "A roles table you can read in one query",
+            reason: "the source stream is no longer public on YouTube",
+          },
+        ],
+      },
+      {
+        id: "running",
+        title: "Running it",
+        lessons: [
+          sectionLesson(10, "oct23-aws"),
+          sectionLesson(11, "nov6-docker-vps"),
+          sectionLesson(12, "nov6-k3s"),
+          sectionLesson(13, "nov10-backups"),
+          sectionLesson(14, "nov6-regions"),
+        ],
+      },
+    ],
+  },
+];
+
+/** The sample learner's place in each course's lessons, as `progress/course` answers it. */
+export const lessonProgress: Record<string, LessonProgress> = {
+  "postgres-in-production": {
+    done: ["lesson-1", "lesson-2", "lesson-3", "lesson-4", "lesson-5"],
+    // Seconds from the start of the video: 3:04:02, inside lesson 6's section.
+    resume: { lessonId: "lesson-6", positionSeconds: t(3, 4, 2) },
+  },
+};
+
+/** Transcripts for the sections that have one in the sample, by section id. */
+export const transcripts: Record<string, TranscriptLine[]> = {
+  "nov25-too-many": [
+    { startSeconds: t(3, 2, 15), text: "Okay, k6 is ramping. Fifty users, a hundred, still fine." },
+    { startSeconds: t(3, 3, 10), text: "Two hundred\u2026 and there it is. Errors all over the API logs." },
+    {
+      startSeconds: t(3, 4, 2),
+      text: "At two hundred virtual users Postgres says sorry, too many clients already, so every request is opening its own connection.",
+    },
+    { startSeconds: t(3, 5, 20), text: "Our Next.js routes behave like serverless here: each one grabs a connection and never shares it." },
+    { startSeconds: t(3, 6, 45), text: "We could raise max_connections, but every connection costs Postgres memory. That only moves the wall." },
+    { startSeconds: t(3, 8, 30), text: "So the pool goes in the middle. pgBouncer, transaction mode, twenty real connections." },
+    { startSeconds: t(3, 10, 55), text: "Run it again\u2026 three hundred users, zero errors. That is the fix." },
+  ],
+};

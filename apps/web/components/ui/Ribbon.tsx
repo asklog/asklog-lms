@@ -52,6 +52,8 @@ export interface RibbonSegment {
 interface SegmentRibbonProps {
   duration: number;
   segments: RibbonSegment[];
+  /** Makes segments without an `href` buttons that play from their start. */
+  onPlay?: (segment: RibbonSegment) => void;
   /** Hour ticks under the ribbon (player) instead of only its ends. */
   ticks?: boolean;
   /** What a segment is called in its accessible name. */
@@ -65,17 +67,37 @@ interface SegmentRibbonProps {
  * three shapes: now (amber, outlined, NOW marker), watched (teal), not
  * watched (hollow). Each segment is a link named in words.
  */
-export function SegmentRibbon({ duration, segments, ticks = false, noun = "Section", size = "md" }: SegmentRibbonProps) {
+export function SegmentRibbon({
+  duration,
+  segments,
+  onPlay,
+  ticks = false,
+  noun = "Section",
+  size = "md",
+}: SegmentRibbonProps) {
   return (
     <div className={`${styles.segmentRibbon} ${size === "sm" ? styles.small : ""}`}>
       <ol className={styles.segments}>
-        {segments.map((seg, i) => {
+        {withGaps(segments, duration).map((item) => {
+          if ("gap" in item) {
+            // A stretch no segment covers yet: bare track, so each segment sits at its real place.
+            return (
+              <li
+                key={`gap-${item.start}`}
+                className={styles.gap}
+                style={{ flexGrow: item.end - item.start, flexBasis: 0 }}
+                aria-hidden="true"
+              />
+            );
+          }
+          const seg = item;
+          const i = segments.indexOf(seg);
           const name = `${noun} ${i + 1}, ${formatTimecode(seg.start)}, ${seg.title}, ${STATE_WORDS[seg.state]}`;
           const body = <span className={`${styles.bar} ${styles[seg.state]}`} />;
           return (
             <li
               key={seg.id}
-              className={styles.segment}
+              className={`${styles.segment} ${seg.href || onPlay ? "" : styles.still}`}
               style={{ flexGrow: Math.max(seg.end - seg.start, 1), flexBasis: 0 }}
             >
               {seg.state === "now" && (
@@ -92,6 +114,16 @@ export function SegmentRibbon({ duration, segments, ticks = false, noun = "Secti
                 >
                   {body}
                 </SmartLink>
+              ) : onPlay ? (
+                <button
+                  type="button"
+                  className={styles.hitbox}
+                  aria-label={name}
+                  aria-current={seg.state === "now" ? "true" : undefined}
+                  onClick={() => onPlay(seg)}
+                >
+                  {body}
+                </button>
               ) : (
                 <span className={styles.hitbox} role="img" aria-label={name}>
                   {body}
@@ -104,6 +136,19 @@ export function SegmentRibbon({ duration, segments, ticks = false, noun = "Secti
       {ticks ? <Ticks duration={duration} /> : null}
     </div>
   );
+}
+
+/** The segments in order, with the uncovered stretches between them. */
+function withGaps(segments: RibbonSegment[], duration: number): (RibbonSegment | { gap: true; start: number; end: number })[] {
+  const items: (RibbonSegment | { gap: true; start: number; end: number })[] = [];
+  let at = 0;
+  for (const seg of [...segments].sort((a, b) => a.start - b.start)) {
+    if (seg.start - at > 1) items.push({ gap: true, start: at, end: seg.start });
+    items.push(seg);
+    at = Math.max(at, seg.end);
+  }
+  if (duration - at > 1) items.push({ gap: true, start: at, end: duration });
+  return items;
 }
 
 function Ticks({ duration }: { duration: number }) {

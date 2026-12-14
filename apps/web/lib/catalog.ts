@@ -3,9 +3,14 @@
  * pages draw (lib/types.ts). Anything the api does not send yet (a section
  * count per stream, the course's modules) is left out rather than invented.
  */
+import { PAGE_OFFSET_MAX, type Page } from "@asklog-lms/contracts";
 import type {
+  CourseOutput,
   CourseSummary as CatalogCourse,
+  Lesson as CatalogLesson,
+  LessonUnavailableReason,
   SearchOutput,
+  SectionOutput,
   SectionSummary,
   TopicOutput,
   TopicsOutput,
@@ -15,13 +20,16 @@ import type {
 import { newestFirst, sectionLength } from "./sections";
 import type {
   Category,
+  CourseDetail,
   CourseSummary,
   LadderStep,
   LengthFilter,
+  Lesson,
   SearchHit,
   SearchQuery,
   SearchResponse,
   Section,
+  SectionDetail,
   Stream,
   StreamDetail,
   TimeFilter,
@@ -67,6 +75,69 @@ export function toCourse(c: CatalogCourse): CourseSummary {
     streamCount: c.streamCount,
     videoCount: 0,
     modules: [],
+  };
+}
+
+/** catalog/section as the player reads it. The api's transcripts are plain text, without times. */
+export function toSectionDetail(out: SectionOutput): SectionDetail {
+  return {
+    ...toSection(out.section),
+    transcript: out.transcript ? { kind: "text", text: out.transcript } : { kind: "none" },
+    previous: out.previous && toSection(out.previous),
+    next: out.next && toSection(out.next),
+  };
+}
+
+/** Why a lesson cannot play, as the course page says it after "Unavailable: ". */
+const UNAVAILABLE: Record<LessonUnavailableReason, string> = {
+  removed: "the video was removed from YouTube",
+  unlisted: "the video is no longer public on YouTube",
+  not_embeddable: "the video can no longer be played here",
+  not_ready: "the video is not ready yet",
+  other_channel: "the video is on another channel",
+  hidden: "hidden by the streamer",
+};
+
+function toLesson(l: CatalogLesson): Lesson {
+  const title = l.title ?? "Untitled lesson";
+  if (!l.available || !l.video) {
+    return { kind: "unavailable", id: l.id, title, reason: UNAVAILABLE[l.unavailableReason ?? "hidden"] };
+  }
+  const video = toVideo(l.video);
+  if (l.kind === "video") return { kind: "video", id: l.id, title, video, chapters: [], summary: null, level: null };
+  return {
+    kind: "section",
+    id: l.id,
+    title,
+    section: {
+      id: l.sectionId ?? l.id,
+      video,
+      startSeconds: l.startSeconds ?? 0,
+      endSeconds: l.endSeconds,
+      title,
+      level: null,
+      topics: [],
+    },
+  };
+}
+
+/**
+ * catalog/course as the course page draws it. The api does not send outcomes,
+ * a short title or chapters yet; the page leaves those out.
+ */
+export function toCourseDetail(out: CourseOutput): CourseDetail {
+  const modules = out.modules.map((m) => ({ id: m.id, title: m.title, lessons: m.lessons.map(toLesson) }));
+  const lessons = modules.flatMap((m) => m.lessons);
+  const cover = lessons.find((l) => l.kind !== "unavailable");
+  const { course } = out;
+  return {
+    ...toCourse(course),
+    coverVideoId: course.coverUrl || !cover ? null : (cover.kind === "section" ? cover.section.video : cover.video).externalId,
+    goal: course.description || course.goal,
+    publishedAt: course.publishedAt,
+    videoCount: lessons.filter((l) => l.kind === "video").length,
+    outcomes: [],
+    modules,
   };
 }
 
@@ -118,8 +189,13 @@ export function searchResponse(query: SearchQuery, found: SearchHit[], nextOffse
 
 /** The group for public topics not filed under a category yet, last in the list. */
 export const OTHER_CATEGORY = { slug: "uncategorized", name: "Other topics" } as const;
+/** The one group when no topic is filed under a category yet: "other" than nothing reads wrong. */
+export const ALL_CATEGORY = { slug: "all", name: "All topics" } as const;
 
-/** Categories in the streamer's order, each with its topics by name; uncategorized topics go under "Other topics". */
+/**
+ * Categories in the streamer's order, each with its topics by name; uncategorized topics go under
+ * "Other topics", or under "All topics" when none is filed yet.
+ */
 export function toCategories(out: TopicsOutput): Category[] {
   const known = new Set(out.categories.map((c) => c.slug));
   const ref = ({ slug, name }: { slug: string; name: string }) => ({ slug, name });
@@ -131,7 +207,8 @@ export function toCategories(out: TopicsOutput): Category[] {
       topics: out.topics.filter((t) => t.category?.slug === c.slug).map(ref),
     }));
   const other = out.topics.filter((t) => !t.category || !known.has(t.category.slug)).map(ref);
-  return [...filed, { ...OTHER_CATEGORY, topics: other }].filter((c) => c.topics.length > 0);
+  const anyFiled = filed.some((c) => c.topics.length > 0);
+  return [...filed, { ...(anyFiled ? OTHER_CATEGORY : ALL_CATEGORY), topics: other }].filter((c) => c.topics.length > 0);
 }
 
 /**
@@ -147,6 +224,7 @@ export function ladderStages(sections: Section[]): LadderStep[] {
 }
 
 /** The streams among a topic's sections, newest first, with how many of those sections each holds. */
+/** The streams behind a page of sections: what an api from before `streams` leaves the strip with. */
 function streamsOf(sections: Section[]): Stream[] {
   const byVideo = new Map<string, Stream>();
   for (const s of sections) {
@@ -154,6 +232,12 @@ function streamsOf(sections: Section[]): Stream[] {
     byVideo.set(s.video.id, { ...s.video, sectionCount: (known?.sectionCount ?? 0) + 1 });
   }
   return [...byVideo.values()].sort((a, b) => newestFirst(a.publishedAt, b.publishedAt));
+}
+
+/** Where the page after this one starts, or null when there is none the api will serve. */
+export function nextOffset(page: Page, received: number): number | null {
+  const next = page.offset + received;
+  return page.hasMore && received > 0 && next <= PAGE_OFFSET_MAX ? next : null;
 }
 
 export function toTopic(out: TopicOutput): TopicDetail {
@@ -169,9 +253,11 @@ export function toTopic(out: TopicOutput): TopicDetail {
     related: out.related,
     streamCount: out.stats.videos,
     lastCoveredAt: out.stats.lastCoveredAt,
-    streams: streamsOf(sections),
+    // Every stream behind the topic; an older api sends none, so the page's own sections stand in.
+    streams: out.streams?.map((v) => ({ ...toVideo(v), sectionCount: v.sectionCount })) ?? streamsOf(sections),
     ladder: ladderStages(out.ladder.map(toSection)),
     sections,
+    sectionsNextOffset: nextOffset(out.sectionsPage, out.sections.length),
     courses: out.courses.map(toCourse),
   };
 }
@@ -180,8 +266,8 @@ export function toStream(out: VideoOutput): StreamDetail {
   return {
     ...toVideo(out.video),
     sectionCount: out.sections.length,
-    // The description's first paragraph; the rest is links and chapters.
-    summary: out.video.description.split(/\n\s*\n/)[0]?.trim() ?? "",
+    digest: out.video.digest,
+    chapters: out.video.chapters.map(({ startSeconds, title }) => ({ startSeconds, title })),
     sections: out.sections.map(toSection),
   };
 }

@@ -324,21 +324,25 @@ async function checkOutline(
 }
 
 /**
- * Holds the course's sections and videos until commit, so what a check finds
+ * Holds the course's videos and sections until commit, so what a check finds
  * playable stays so: a withdrawal by the ingest, or a section's rejection,
  * waits for this transaction, then sees the course as it was left.
+ *
+ * Lock order, everywhere in the api: a course's row, then videos, then
+ * sections, each by id. The ingest withdraws a video before its sections, so
+ * taking sections first here would deadlock with it.
  */
 async function lockSources(tx: Tx, courseId: string): Promise<void> {
   const lessonsOf = sql`select ${lessons.sectionId}, ${lessons.videoId} from ${lessons}
     join ${courseModules} on ${courseModules.id} = ${lessons.moduleId}
     where ${courseModules.courseId} = ${courseId}`;
-  await tx.execute(sql`select id from ${sections} where id in (select section_id from (${lessonsOf}) l) order by id for share`);
   await tx.execute(sql`
     select id from ${videos}
     where id in (select video_id from (${lessonsOf}) l)
        or id in (select ${sections.videoId} from ${sections} where ${sections.id} in (select section_id from (${lessonsOf}) l))
     order by id for share
   `);
+  await tx.execute(sql`select id from ${sections} where id in (select section_id from (${lessonsOf}) l) order by id for share`);
 }
 
 async function lockCourse(tx: Tx, courseId: string): Promise<CourseRow> {

@@ -203,6 +203,11 @@ describe("sign-in by email", () => {
 });
 
 describe("sessions and guards", () => {
+  it("says which ways of signing in are on", async () => {
+    // Google has no keys here; emailed links are logged outside production.
+    expect(await (await call("/auth/methods")).json()).toEqual({ github: true, google: false, email: true });
+  });
+
   it("answers 401 without a session", async () => {
     expect(await (await call("/me")).json()).toEqual({ error: "sign_in_required" });
     expect((await call("/admin-only")).status).toBe(401);

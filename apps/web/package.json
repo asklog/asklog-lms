@@ -11,6 +11,7 @@
   "dependencies": {
     "@asklog-lms/contracts": "workspace:*",
     "@asklog-lms/design": "workspace:*",
+    "better-auth": "1.7.29",
     "next": "^16.4.6",
     "react": "^19.3.0",
     "react-dom": "^19.3.0"
@@ -21,6 +22,7 @@
     "@types/node": "^24.1.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
+    "@types/youtube": "^0.3.0",
     "jsdom": "^30.1.2",
     "typescript": "^5.9.2",
     "vitest": "^3.2.7"

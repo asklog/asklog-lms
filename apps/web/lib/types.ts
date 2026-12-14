@@ -108,13 +108,27 @@ export interface CourseProgress {
 }
 
 /** A stream and how many of its sections are approved. */
+/**
+ * What a stream is about, from its own sections: the channel gives every
+ * stream the same YouTube title and description, so pages show this instead.
+ */
+export interface StreamDigest {
+  /** Its most distinctive topics, up to three. */
+  topics: TopicRef[];
+  /** Titles of its longest sections on those topics (or, with none yet, of all its sections), in play order; up to three. */
+  highlights: string[];
+}
+
 export interface Stream extends Video {
   sectionCount: number;
+  /** Where the api sends it (the stream lists and a stream's page). */
+  digest?: StreamDigest;
 }
 
 /** A stream with its sections, in order. */
 export interface StreamDetail extends Stream {
-  summary: string;
+  /** Chapters from the video's YouTube description, in order. */
+  chapters: Chapter[];
   sections: Section[];
 }
 
@@ -171,6 +185,112 @@ export interface TopicDetail extends TopicSummary {
   lastCoveredAt: string | null;
   streams: Stream[];
   ladder: LadderStep[];
+  /** The first page of the topic's sections, newest stream first (`sectionCount` in all). */
   sections: Section[];
+  /** Where the next page of `sections` starts (`Api.topicSections`), or null when they are all here. */
+  sectionsNextOffset: number | null;
   courses: CourseSummary[];
+}
+
+/** A further page of a topic's sections. */
+export interface SectionPage {
+  sections: Section[];
+  nextOffset: number | null;
+}
+
+/** A chapter from a video's YouTube description. */
+export interface Chapter {
+  startSeconds: number;
+  title: string;
+}
+
+interface LessonBase {
+  id: string;
+  title: string;
+}
+
+/** A course lesson cut from a stream: the section plays from its start to its end. */
+export interface SectionLesson extends LessonBase {
+  kind: "section";
+  section: Section;
+}
+
+/** A course lesson that is a whole YouTube video made for the course. */
+export interface VideoLesson extends LessonBase {
+  kind: "video";
+  video: Video;
+  chapters: Chapter[];
+  summary: string | null;
+  level: Level | null;
+  /** The stream the video was cut from, if it was. */
+  cutFrom?: Video;
+}
+
+/**
+ * A lesson that cannot play: its video went private or was removed, or its
+ * section is hidden. Nothing about its source is known (an unlisted video's id
+ * would open it).
+ */
+export interface UnavailableLesson extends LessonBase {
+  kind: "unavailable";
+  /** Why, in words: "the video was removed from YouTube". */
+  reason: string;
+}
+
+export type Lesson = SectionLesson | VideoLesson | UnavailableLesson;
+export type PlayableLesson = SectionLesson | VideoLesson;
+
+export interface CourseModule {
+  id: string;
+  title: string;
+  lessons: Lesson[];
+}
+
+/** A course with its lessons, for the course page and the player. */
+export interface CourseDetail extends Omit<CourseSummary, "modules"> {
+  /** The subject in a few words, for breadcrumbs: "Postgres in production". The title when not set. */
+  shortTitle?: string;
+  /** One or two sentences: what the course teaches. */
+  goal: string;
+  /** The level a learner reaches, when the course spans more than one. */
+  levelTo?: Level;
+  publishedAt: string;
+  /** Set when the course changed after it was published. */
+  updatedAt?: string;
+  /** What a learner has at the end; empty when the streamer has not listed them. */
+  outcomes: string[];
+  modules: CourseModule[];
+}
+
+/** What the signed-in learner has done in one course's lessons (`progress/course`). */
+export interface LessonProgress {
+  done: string[];
+  /**
+   * The lesson to resume and where in it, in seconds from the start of its
+   * video (not of the lesson). Null when there is none to resume.
+   */
+  resume: { lessonId: string; positionSeconds: number } | null;
+}
+
+/** A line of a section's transcript. */
+export interface TranscriptLine {
+  startSeconds: number;
+  text: string;
+}
+
+/**
+ * A section's transcript: lines with times (each plays from its moment),
+ * plain text when no times are known, or none at all.
+ */
+export type SectionTranscript =
+  | { kind: "lines"; lines: TranscriptLine[] }
+  | { kind: "text"; text: string }
+  | { kind: "none" };
+
+/** A section with what the player shows under it. */
+export interface SectionDetail extends Section {
+  transcript: SectionTranscript;
+  /** The visible sections just before and after it in its stream. */
+  previous: Section | null;
+  next: Section | null;
 }

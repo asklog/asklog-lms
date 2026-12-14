@@ -13,7 +13,7 @@ import { SectionCard } from "@/components/ui/SectionCard";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/States";
 import { VideoThumb } from "@/components/ui/VideoThumb";
 import { api } from "@/lib/api";
-import { categoryHref, courseHref, playHref, searchHref, topicHref } from "@/lib/links";
+import { categoryHref, courseHref, searchHref, sectionHref, topicHref } from "@/lib/links";
 import { popularSearches } from "@/lib/popular";
 import { searchResponse } from "@/lib/catalog";
 import type { LengthFilter, Level, SearchHit, SearchQuery, SearchResponse, SearchSort, TimeFilter } from "@/lib/types";
@@ -327,7 +327,7 @@ function Results({ data, count, loadingMore, moreFailed, filtered, onMore, onCle
             <SectionCard
               section={section}
               quote={quote}
-              href={playHref(section)}
+              href={sectionHref(section.id)}
               streamHref={youtubeUrl(section.video.externalId)}
               topicHref={topicHref}
               pickLabel={data.topic && section.topics.some((t) => t.slug === data.topic?.slug) ? " for this topic" : ""}

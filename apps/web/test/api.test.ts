@@ -124,11 +124,67 @@ describe("api client", () => {
     const streams = await api.streams({ limit: 5 });
     expect(streams).toEqual([expect.objectContaining({ externalId: "yXexD_tbW-c", sectionCount: 12, durationSeconds: 18875 })]);
     expect(JSON.parse(fetch.mock.calls[1]![1].body as string)).toEqual({ kind: "live", limit: 5 });
+    await api.streams({ limit: 50, offset: 6 });
+    expect(JSON.parse(fetch.mock.calls[2]![1].body as string)).toEqual({ kind: "live", limit: 50, offset: 6 });
+  });
+
+  it("reads a further page of a topic's sections, and where the next starts", async () => {
+    const section = {
+      id: "s51",
+      title: "Older section",
+      summary: null,
+      level: null,
+      startSeconds: 60,
+      endSeconds: 120,
+      isPick: false,
+      video: { id: "v9", externalId: "abcdefghijk", kind: "live", title: "Old stream", publishedAt: "2026-10-01T12:00:00.000Z", durationSeconds: 3600, thumbnailUrl: null },
+      topics: [],
+    };
+    const { api, fetch } = await withApi((_url, init) => {
+      const { offset } = JSON.parse(init.body as string) as { offset: number };
+      return {
+        status: "ok",
+        output: {
+          topic: { slug: "postgres", name: "Postgres", description: null, aliases: [], category: null, parent: null },
+          stats: { sections: 101, videos: 9, totalSeconds: 9000, lastCoveredAt: null },
+          prerequisites: [],
+          ladder: [],
+          sections: [section],
+          sectionsPage: { limit: 50, offset, hasMore: offset < 100 },
+          related: [],
+          courses: [],
+        },
+      };
+    });
+    expect(await api.topicSections("postgres", 50)).toEqual({ sections: [expect.objectContaining({ id: "s51" })], nextOffset: 51 });
+    expect(JSON.parse(fetch.mock.calls[0]![1].body as string)).toEqual({ slug: "postgres", limit: 50, offset: 50 });
+    expect((await api.topicSections("postgres", 100)).nextOffset).toBeNull();
   });
 
   it("reads NOT_FOUND as no record", async () => {
     const { api } = await withApi(() => ({ status: "error", errorMessage: "No such topic", errorCode: "NOT_FOUND" }));
     expect(await api.topic("nope")).toBeNull();
+  });
+
+  it("reads a section from catalog/section, and a malformed id as nothing to play", async () => {
+    const video = { id: "v1", externalId: "yt1", kind: "live", title: "Stream", publishedAt: null, durationSeconds: 3600, thumbnailUrl: null };
+    const section = { id: "s1", title: "Pooling", summary: null, level: null, startSeconds: 60, endSeconds: 120, isPick: false, video, topics: [] };
+    const found = await withApi((url) => {
+      expect(String(url)).toContain("/catalog/section");
+      return { status: "ok", output: { section, previous: null, next: null, transcript: "we add a pool" } };
+    });
+    expect(await found.api.section("s1")).toMatchObject({
+      id: "s1",
+      startSeconds: 60,
+      video: { externalId: "yt1" },
+      transcript: { kind: "text", text: "we add a pool" },
+      previous: null,
+      next: null,
+    });
+
+    vi.resetModules();
+    const bad = await withApi(() => ({ status: "error", errorMessage: "Not a uuid", errorCode: "INVALID_INPUT" }));
+    expect(await bad.api.section("nope")).toBeNull();
   });
 
   it("throws other errors, with their code", async () => {
@@ -139,7 +195,22 @@ describe("api client", () => {
   it("reads a signed-out learner as empty, with credentials sent", async () => {
     const { api, fetch } = await withApi(() => ({ status: "error", errorMessage: "Sign in", errorCode: "UNAUTHENTICATED" }));
     expect(await api.progress()).toEqual([]);
-    expect(await api.viewer()).toBeNull();
     expect(fetch.mock.calls[0]![1].credentials).toBe("include");
+  });
+
+  it("asks sign-in's session who the viewer is", async () => {
+    const user = { id: "u1", email: "learner@example.com", name: "", emailVerified: true, createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-01T00:00:00Z" };
+    const session = { id: "s1", userId: "u1", token: "t", expiresAt: "2027-01-01T00:00:00Z", createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-01T00:00:00Z" };
+    const signedIn = await withApi((url) => (String(url).includes("/auth/get-session") ? { user, session } : null));
+    expect(await signedIn.api.viewer()).toEqual({ id: "u1", name: "learner@example.com" });
+    expect(String(signedIn.fetch.mock.calls[0]![0])).toContain("https://learn-api.example/auth/get-session");
+
+    vi.resetModules();
+    const signedOut = await withApi(() => null);
+    expect(await signedOut.api.viewer()).toBeNull();
+
+    vi.resetModules();
+    const down = await withApi(() => ({ message: "Down" }), 503);
+    await expect(down.api.viewer()).rejects.toMatchObject({ code: "unreachable" });
   });
 });

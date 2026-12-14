@@ -662,6 +662,91 @@ kubectl -n asklog-lms logs deploy/asklog-lms-api -c migrate
 
 ---
 
+## Loading stream content
+
+The content workers write one JSON file per stream (video, sections,
+summaries, topics, transcripts) into a folder on the laptop, never into
+the repository. `load-content` (`apps/api/scripts/load-content.ts`)
+imports them as the api's login, which may write rows only; no schema
+change is involved. It runs on the laptop against the cluster's Postgres
+through a tunnel, so the files never leave the laptop and Postgres is not
+exposed: `kubectl port-forward` reaches the pod directly, past the
+`NetworkPolicy`.
+
+On the laptop, from a checkout of `main` that includes the loader:
+
+```sh
+git pull && pnpm install --frozen-lockfile
+```
+
+In a first terminal on the laptop, forward local port 15432 to Postgres
+(leave it running):
+
+```sh
+ssh -L 15432:localhost:15432 <server> \
+  "KUBECONFIG=~/.kube/config kubectl -n asklog-lms port-forward svc/asklog-lms-postgres 15432:5432"
+```
+
+In a second terminal on the laptop, check the files, then load them. It
+runs in a subshell that stops at the first failure, so the password and the
+connection settings vanish with it, and it never loads without a password:
+
+- **Connection:** the api's login, through the tunnel. `DATABASE_URL` is
+  unset first: it would win over the `PG*` variables and send the load to
+  another database.
+- **Password:** read from the Secret straight into a variable, with shell
+  tracing off so it is never printed.
+- **Channel:** the channel the files come from, by its YouTube id (`UC...`),
+  name and handle. The repository names no channel; take them from the
+  channel's page (or the CronJob's `YOUTUBE_CHANNEL_ID`).
+- **Folder:** an absolute path (`pnpm --filter` runs in `apps/api`).
+
+```sh
+(
+  set +x
+  set -euo pipefail
+  unset DATABASE_URL
+  export PGHOST=127.0.0.1 PGPORT=15432 PGDATABASE=asklog PGUSER=asklog
+  PGPASSWORD=$(ssh <server> "KUBECONFIG=~/.kube/config kubectl -n asklog-lms get secret asklog-lms-postgres-app -o jsonpath='{.data.password}'" | base64 -d)
+  [ -n "$PGPASSWORD" ] || { echo "no password from the Secret; stopping" >&2; exit 1; }
+  export PGPASSWORD
+  export YOUTUBE_CHANNEL_ID='<UC...>' YOUTUBE_CHANNEL_TITLE='<channel name>' YOUTUBE_CHANNEL_HANDLE='<@handle>'
+  content=/absolute/path/to/content
+  pnpm --filter @asklog-lms/api load-content "$content" --check   # N file(s), M section(s): valid.
+  pnpm --filter @asklog-lms/api load-content "$content"           # prints the counts as JSON
+)
+```
+
+If any file is invalid, the check names each file and field (never what the
+file holds) and nothing is written; fix the files and run it again. If a
+load fails partway, the files before the failing one stay loaded; run it
+again once the cause is fixed.
+
+Before writing, the load reads the channel's public Live and Videos tabs
+and asks oEmbed about each video. A video is published only when the
+channel lists it publicly (not members-only) and it embeds; any other one
+goes in unpublished, and one already published is withdrawn. A video held
+only because embedding was off is published again once it embeds, left
+unconfirmed: confirm it in the admin. If the tabs cannot be read, nothing
+is loaded.
+
+Then stop the tunnel (Ctrl-C in the first terminal). Loading again is safe:
+the same files change nothing, and changed files update only what changed.
+What the streamer excluded, rejected or edited in the admin stays that way,
+and a video the ingest withdrew stays withdrawn.
+
+**Check**, on the server:
+
+```sh
+kubectl -n asklog-lms exec asklog-lms-postgres-0 -- psql -U postgres -d asklog -tAc \
+  "SELECT (SELECT count(*) FROM videos WHERE playback_confirmed_by = 'stream-content'),
+          (SELECT count(*) FROM sections WHERE proposed_by = 'stream-content' AND status = 'approved'),
+          (SELECT count(*) FROM sections WHERE proposed_by = 'stream-content' AND transcript_text IS NOT NULL),
+          (SELECT count(*) FROM topics WHERE status = 'approved')"   # videos|sections|transcripts|topics
+```
+
+---
+
 ## If something is wrong
 
 | Symptom | Likely cause | Look with |

@@ -13,11 +13,13 @@ import { Skeleton } from "@/components/ui/States";
 import { Timecode } from "@/components/ui/Timecode";
 import { VideoThumb } from "@/components/ui/VideoThumb";
 import { api } from "@/lib/api";
+import { streamName } from "@/lib/course";
 import { courseCard } from "@/lib/courses";
 import { popularSearches } from "@/lib/popular";
-import { categoryHref, courseHref, playHref, resumeHref, searchHref, topicHref } from "@/lib/links";
+import { categoryHref, courseHref, lessonHref, searchHref, sectionHref, topicHref } from "@/lib/links";
 import { MaybeLink, SmartLink } from "@/components/ui/SmartLink";
 import type { Category, CourseProgress, CourseSummary, Overview, Stream, StreamDetail } from "@/lib/types";
+import { withSections } from "@/lib/streams";
 import { useLoad } from "@/lib/useLoad";
 import styles from "./Home.module.css";
 
@@ -30,16 +32,25 @@ interface HomeData {
   categories: Category[];
 }
 
+const RECENT = 6;
+/** Recent streams shown, after the one just indexed. */
+const RECENT_SHOWN = 4;
+
+/**
+ * The newest streams that have sections, looking past `recent` a page at a time when too few
+ * of them do yet: one still waiting for its transcript would show an empty ribbon or card.
+ */
 async function loadHome(): Promise<HomeData> {
   const [overview, courses, progress, recent, categories] = await Promise.all([
     api.overview(),
     api.courses(),
     api.progress(),
-    api.streams({ limit: 5 }),
+    api.streams({ limit: RECENT }),
     api.categories(),
   ]);
-  const latest = recent[0] ? await api.stream(recent[0].id) : null;
-  return { overview, courses, progress, latest, recent: recent.slice(1, 5), categories };
+  const [newest, ...others] = await withSections(recent, RECENT, 1 + RECENT_SHOWN);
+  const latest = newest ? await api.stream(newest.id) : null;
+  return { overview, courses, progress, latest, recent: others, categories };
 }
 
 /** Search first; then the course in progress, courses, the newest stream, recent streams and topics. */
@@ -92,28 +103,30 @@ export function Home() {
 
         {data && (
           <>
-            <section className={styles.block} aria-labelledby="courses">
-              <SectionHeading
-                id="courses"
-                title="Courses"
-                aside={
-                  <Link href="/courses" className="link">
-                    <span className={styles.wide}>All courses</span>
-                    <span className={styles.narrow}>All</span>
-                  </Link>
-                }
-              />
-              <ul className={styles.courses}>
-                {data.courses.map((course) => (
-                  <li key={course.slug}>
-                    <CourseCard
-                      course={courseCard(course, data.progress.find((p) => p.slug === course.slug))}
-                      href={courseHref(course.slug)}
-                    />
-                  </li>
-                ))}
-              </ul>
-            </section>
+            {data.courses.length > 0 && (
+              <section className={styles.block} aria-labelledby="courses">
+                <SectionHeading
+                  id="courses"
+                  title="Courses"
+                  aside={
+                    <Link href="/courses" className="link">
+                      <span className={styles.wide}>All courses</span>
+                      <span className={styles.narrow}>All</span>
+                    </Link>
+                  }
+                />
+                <ul className={styles.courses}>
+                  {data.courses.map((course) => (
+                    <li key={course.slug}>
+                      <CourseCard
+                        course={courseCard(course, data.progress.find((p) => p.slug === course.slug))}
+                        href={courseHref(course.slug)}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
 
             {data.latest && <JustIndexed stream={data.latest} />}
 
@@ -136,10 +149,14 @@ export function Home() {
                           youtubeId={s.externalId}
                           badge={s.durationSeconds === null ? undefined : formatTimecode(s.durationSeconds)}
                         />
-                        <span className={styles.recentTitle}>{s.title.replace(/\s*🔴 LIVE$/u, "")}</span>
+                        <span className={styles.recentTitle}>{streamName(s)}</span>
+                        {s.digest && s.digest.highlights.length > 0 && (
+                          <span className={`${styles.recentHighlight} c-2`}>{s.digest.highlights.join(" · ")}</span>
+                        )}
                       </a>
                       <p className="t-mono c-2">
-                        {[formatDate(s.publishedAt), plural(s.sectionCount, "section")].filter(Boolean).join(" · ")}
+                        {/* The date is in the name already. */}
+                        {plural(s.sectionCount, "section")}
                       </p>
                     </li>
                   ))}
@@ -157,7 +174,7 @@ export function Home() {
                   </Link>
                 }
               />
-              <ul className={styles.categories}>
+              <ul className={`${styles.categories} ${data.categories.length === 1 ? styles.single : ""}`}>
                 {data.categories.map((c) => (
                   <li key={c.slug} className={styles.category}>
                     <div className={styles.categoryHead}>
@@ -241,7 +258,7 @@ function Continue({ courses, progress }: { courses: CourseSummary[]; progress: C
             .join(" · ")}
         </p>
       </div>
-      <Button href={resumeHref(course.slug, next)} variant="amber" icon="play" block className={styles.resume}>
+      <Button href={lessonHref(course.slug, next.id)} variant="amber" icon="play" block className={styles.resume}>
         Resume lesson
       </Button>
     </div>
@@ -250,23 +267,36 @@ function Continue({ courses, progress }: { courses: CourseSummary[]; progress: C
 
 /** Signed out, or no course started yet. */
 function FirstVisit({ course }: { course?: CourseSummary }) {
+  if (!course) {
+    // No course published yet: point at what there is.
+    return (
+      <div className={styles.card}>
+        <p className={`${styles.eyebrow} t-eyebrow`}>Start somewhere</p>
+        <h2 className={`${styles.firstTitle} t-h3`}>New here? Search, or browse by topic.</h2>
+        <p className="t-small c-2">
+          Search drops you on the exact minute a topic is taught. Every topic lines its sections up, newest first.
+        </p>
+        <Link href="/topics" className={`${styles.allCourses} link`}>
+          Browse all topics
+        </Link>
+      </div>
+    );
+  }
   return (
     <div className={styles.card}>
       <p className={`${styles.eyebrow} t-eyebrow`}>Start somewhere</p>
       <h2 className={`${styles.firstTitle} t-h3`}>New here? Pick a course, or just search.</h2>
       <p className="t-small c-2">Courses keep your place across streams. Search drops you on the exact minute. Both are free.</p>
-      {course && (
-        <MaybeLink href={courseHref(course.slug)} className={styles.firstCourse}>
-          <VideoThumb youtubeId={course.coverVideoId} src={course.coverUrl} size="md" className={styles.firstThumb} />
-          <span>
-            <span className={styles.firstCourseTitle}>{course.title}</span>
-            <span className="t-mono c-2">
-              {course.lessonCount} lessons
-              {course.durationSeconds !== null && ` · ${formatLength(course.durationSeconds)}`}
-            </span>
+      <MaybeLink href={courseHref(course.slug)} className={styles.firstCourse}>
+        <VideoThumb youtubeId={course.coverVideoId} src={course.coverUrl} size="md" className={styles.firstThumb} />
+        <span>
+          <span className={styles.firstCourseTitle}>{course.title}</span>
+          <span className="t-mono c-2">
+            {course.lessonCount} lessons
+            {course.durationSeconds !== null && ` · ${formatLength(course.durationSeconds)}`}
           </span>
-        </MaybeLink>
-      )}
+        </span>
+      </MaybeLink>
       <Link href="/courses" className={`${styles.allCourses} link`}>
         See all courses
       </Link>
@@ -289,6 +319,9 @@ function JustIndexed({ stream }: { stream: StreamDetail }) {
   const duration = stream.durationSeconds;
   const hours = (duration ?? stream.sections.at(-1)?.startSeconds ?? 0) >= 3600;
   const shown = (stream.sections.some((s) => s.isPick) ? stream.sections.filter((s) => s.isPick) : stream.sections).slice(0, 6);
+  const first = stream.sections[0];
+  const highlights = stream.digest?.highlights ?? [];
+  const topicNames = stream.digest?.topics.map((t) => t.name).join(" · ");
   return (
     <section className={`${styles.block} ${styles.desktopOnly}`} aria-labelledby="latest">
       <SectionHeading
@@ -314,16 +347,26 @@ function JustIndexed({ stream }: { stream: StreamDetail }) {
             className={styles.latestThumb}
           />
           <div>
-            <h3 className={styles.latestTitle}>{stream.title.replace(/\s*🔴 LIVE$/u, "")}</h3>
-            {stream.summary && <p className={`${styles.latestSummary} c-2`}>{stream.summary}</p>}
+            <h3 className={styles.latestTitle}>{streamName(stream)}</h3>
+            {/* What it covers, from its own sections: its YouTube description is the channel's template. */}
+            {highlights.length > 0 && (
+              <ul className={`${styles.latestHighlights} c-2`} aria-label="Covers">
+                {highlights.map((title) => (
+                  <li key={title}>{title}</li>
+                ))}
+              </ul>
+            )}
+            {topicNames && <p className={`t-mono c-2 ${styles.latestTopics}`}>{topicNames}</p>}
             {stream.viewCount !== undefined && (
               <p className="t-mono c-2">{formatCount(stream.viewCount)} views on YouTube</p>
             )}
           </div>
         </div>
-        {/* The ribbon is the whole stream, so it needs the stream's length. */}
+        {/* The ribbon is the whole stream, so it needs the stream's length. It is a
+            picture: a whole stream at its real proportions leaves short sections too
+            narrow to pick, so the moments below and "All sections" are the links. */}
         {duration !== null && (
-          <>
+          <div aria-hidden="true">
             <SegmentRibbon
               size="sm"
               duration={duration}
@@ -333,26 +376,32 @@ function JustIndexed({ stream }: { stream: StreamDetail }) {
                 end: s.endSeconds ?? duration,
                 title: s.title,
                 state: "unwatched",
-                href: playHref(s),
               }))}
             />
-            <div className={`${styles.latestAxis} t-mono`} aria-hidden="true">
-              <span>0:00</span>
-              <span>{plural(stream.sections.length, "section")}</span>
-              <span>{formatTimecode(duration)}</span>
-            </div>
-          </>
+          </div>
         )}
+        <div className={`${styles.latestAxis} ${duration === null ? styles.axisOnly : ""} t-mono`}>
+          {duration !== null && <span aria-hidden="true">0:00</span>}
+          {/* The player lists every section of the stream, from its first. */}
+          {first ? (
+            <SmartLink href={sectionHref(first.id)} className={`${styles.allSections} hit`}>
+              All {plural(stream.sections.length, "section")}
+            </SmartLink>
+          ) : (
+            <span aria-hidden="true">{plural(stream.sections.length, "section")}</span>
+          )}
+          {duration !== null && <span aria-hidden="true">{formatTimecode(duration)}</span>}
+        </div>
         <ul className={styles.moments}>
           {shown.map((s) => (
             <li key={s.id}>
               <Timecode
                 seconds={s.startSeconds}
-                href={playHref(s)}
+                href={sectionHref(s.id)}
                 label={s.title}
                 hours={hours}
               />
-              <SmartLink href={playHref(s)} className={styles.momentTitle}>
+              <SmartLink href={sectionHref(s.id)} className={styles.momentTitle}>
                 {s.title}
               </SmartLink>
             </li>

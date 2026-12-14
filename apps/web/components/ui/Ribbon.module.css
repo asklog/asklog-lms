@@ -66,6 +66,12 @@
   min-width: 44px;
 }
 
+/* A segment that is only a picture (no link, nothing to play) needs no touch
+   target: a whole stream fits, each section at its real place. */
+.segment.still {
+  min-width: 4px;
+}
+
 .small .segments {
   padding-top: 0;
 }
@@ -77,7 +83,18 @@
 .hitbox {
   display: flex;
   align-items: center;
+  width: 100%;
   height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+/* An uncovered stretch: the bare track at the bar's middle. */
+.gap {
+  align-self: center;
+  height: 2px;
+  background: var(--line-strong);
 }
 
 .bar {
@@ -151,6 +168,13 @@
   right: 0;
 }
 
+/* Phones keep only the two ends. */
+@media (max-width: 720px) {
+  .ticks > span:not(:first-child, .tickEnd) {
+    display: none;
+  }
+}
+
 .legend {
   display: flex;
   flex-wrap: wrap;
@@ -183,6 +207,11 @@
 .cell {
   flex: 1 1 0;
   border-radius: 3px;
+}
+
+/* A long course wraps onto more rows rather than leave its card. */
+.cells-md {
+  flex-wrap: wrap;
 }
 
 .cells-md .cell {

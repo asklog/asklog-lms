@@ -7,3 +7,4 @@ export * from "./envelope.js";
 export * from "./client.js";
 export * from "./progress.js";
 export * from "./auth.js";
+export * from "./stream-content.js";

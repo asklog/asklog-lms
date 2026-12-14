@@ -1,0 +1,22 @@
+meta {
+  name: section by an id in capitals
+  type: http
+  seq: 14
+}
+
+post {
+  url: {{baseUrl}}/catalog/section
+  body: json
+  auth: none
+}
+
+script:pre-request {
+  req.setBody({ id: bru.getVar("streamSectionId").toUpperCase() });
+}
+
+tests {
+  test("answers the same section, with the catalog's own id", function () {
+    expect(res.body.status).to.equal("ok");
+    expect(res.body.output.section.id).to.equal(bru.getVar("streamSectionId"));
+  });
+}

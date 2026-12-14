@@ -87,11 +87,21 @@
 
 /* ---- Streams that cover it ---- */
 
+/* One row, as the design has it: a topic with more streams than fit scrolls sideways. */
 .streams {
-  display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
+  --per-view: 7;
+  display: flex;
   gap: 12px;
   margin-top: 28px;
+  padding-bottom: 8px;
+  overflow-x: auto;
+  scroll-snap-type: x proximity;
+  scrollbar-width: thin;
+}
+
+.streams > li {
+  flex: 0 0 calc((100% - (var(--per-view) - 1) * 12px) / var(--per-view));
+  scroll-snap-align: start;
 }
 
 .streams :global(.t-mono) {
@@ -335,6 +345,14 @@
   margin-top: 72px;
 }
 
+.more {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin-top: 24px;
+}
+
 .orders {
   display: flex;
   gap: 8px;
@@ -423,7 +441,7 @@
   }
 
   .streams {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    --per-view: 4;
   }
 
   .columns {

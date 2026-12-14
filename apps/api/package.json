@@ -18,7 +18,8 @@
     "db:stop": "scripts/db.sh stop",
     "db:generate": "pnpm packages:build && drizzle-kit generate",
     "db:migrate": "tsx src/db/migrate.ts",
-    "db:seed": "tsx scripts/seed.ts"
+    "db:seed": "tsx scripts/seed.ts",
+    "load-content": "tsx scripts/load-content.ts"
   },
   "dependencies": {
     "@asklog-lms/contracts": "workspace:*",

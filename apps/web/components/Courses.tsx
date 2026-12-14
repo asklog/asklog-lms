@@ -2,7 +2,7 @@
 
 import { Button } from "@/components/ui/Button";
 import { CourseCard } from "@/components/ui/CourseCard";
-import { ErrorState, Skeleton } from "@/components/ui/States";
+import { EmptyState, ErrorState, Skeleton } from "@/components/ui/States";
 import { api } from "@/lib/api";
 import { courseCard } from "@/lib/courses";
 import { courseHref } from "@/lib/links";
@@ -40,7 +40,25 @@ export function Courses() {
           That is on us. Try again in a moment; search still works.
         </ErrorState>
       )}
-      {state.status === "ready" && (
+      {state.status === "ready" && state.data[0].length === 0 && (
+        <div className={styles.empty}>
+          <EmptyState
+            title="No courses yet"
+            actions={
+              <>
+                <Button variant="ink" href="/search">
+                  Search a topic
+                </Button>
+                <Button href="/topics">Browse topics</Button>
+              </>
+            }
+          >
+            Subham is putting the first ones together from the streams. Until then, search drops you on the exact minute a
+            topic is taught, and every topic lines its sections up in order.
+          </EmptyState>
+        </div>
+      )}
+      {state.status === "ready" && state.data[0].length > 0 && (
         <ul className={styles.grid}>
           {state.data[0].map((course) => (
             <li key={course.slug}>

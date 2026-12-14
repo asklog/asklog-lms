@@ -4,12 +4,14 @@
  */
 import {
   categories,
+  courseDetails,
   courses,
+  lessonProgress,
+  transcripts,
   overview,
   progress,
   sections,
   streams,
-  streamSummaries,
   topicDescriptions,
   topicRefs,
   viewer,
@@ -19,7 +21,18 @@ import type { FixtureSection } from "./fixtures";
 import { highlight } from "@asklog-lms/design";
 import { newestFirst, sectionLength } from "./sections";
 import type { Api } from "./api";
-import type { LadderStep, SearchQuery, SearchResponse, Section, Stream, TopicDetail, TopicSummary } from "./types";
+import type {
+  LadderStep,
+  LessonProgress,
+  SearchQuery,
+  SearchResponse,
+  Section,
+  Stream,
+  StreamDigest,
+  TopicDetail,
+  TopicRef,
+  TopicSummary,
+} from "./types";
 
 const DAY = 86_400_000;
 /** The fixtures' "now": the day after the latest stream. */
@@ -153,29 +166,80 @@ function topic(slug: string): TopicDetail | null {
     streams: [...byStream.values()],
     ladder,
     sections: covered.map(stripLine),
+    sectionsNextOffset: null,
     courses: slug === "postgres" ? courses.filter((c) => c.slug !== "agents-as-one-team") : [],
   };
 }
 
-const allStreams = Object.values(streams).sort((a, b) => newestFirst(a.publishedAt, b.publishedAt));
+/** A sample stream's digest, as the api derives one: its longest sections, and their most common topics. */
+function digestOf(streamId: string): StreamDigest {
+  const own = sections.filter((s) => s.video.id === streamId);
+  const longest = [...own].sort((a, b) => (sectionLength(b) ?? 0) - (sectionLength(a) ?? 0)).slice(0, 3);
+  const counts = new Map<string, { topic: TopicRef; n: number }>();
+  for (const topic of longest.flatMap((s) => s.topics)) {
+    counts.set(topic.slug, { topic, n: (counts.get(topic.slug)?.n ?? 0) + 1 });
+  }
+  return {
+    topics: [...counts.values()].sort((a, b) => b.n - a.n).slice(0, 3).map((c) => c.topic),
+    highlights: longest.sort((a, b) => a.startSeconds - b.startSeconds).map((s) => s.title),
+  };
+}
+
+const allStreams = Object.values(streams)
+  .sort((a, b) => newestFirst(a.publishedAt, b.publishedAt))
+  .map((s) => ({ ...s, digest: digestOf(s.id) }));
 
 export const sampleApi: Api = {
   overview: async () => overview,
   categories: async () => categories,
   topic: async (slug) => topic(slug),
   courses: async () => courses,
-  streams: async ({ limit }) => allStreams.slice(0, limit),
+  topicSections: async (slug, offset) => ({ sections: topic(slug)?.sections.slice(offset) ?? [], nextOffset: null }),
+  streams: async ({ limit, offset = 0 }) => allStreams.slice(offset, offset + limit),
   stream: async (id) => {
     const found = allStreams.find((s) => s.id === id);
     if (!found) return null;
     return {
       ...found,
-      summary: streamSummaries[id] ?? "",
+      chapters: [],
       sections: sections.filter((s) => s.video.id === id).map(stripLine),
     };
   },
   search: async (query) => search(query),
-  viewer: async () => viewer,
+  viewer: async () => ({ id: "sample", ...viewer }),
   progress: async () => progress,
   watched: async () => watched,
+  course: async (slug) => courseDetails.find((c) => c.slug === slug) ?? null,
+  courseProgress: async (slug) => lessonProgress[slug] ?? { done: [], resume: null },
+  section: async (id) => {
+    const found = sections.find((s) => s.id === id);
+    if (!found) return null;
+    const stream = sections.filter((s) => s.video.id === found.video.id).sort((a, b) => a.startSeconds - b.startSeconds);
+    const at = stream.indexOf(found);
+    const lines = transcripts[id];
+    return {
+      ...stripLine(found),
+      transcript: lines?.length ? { kind: "lines", lines } : { kind: "none" },
+      previous: at > 0 ? stripLine(stream[at - 1]!) : null,
+      next: at < stream.length - 1 ? stripLine(stream[at + 1]!) : null,
+    };
+  },
+  // The sample learner's progress changes for the page's lifetime only.
+  markLesson: async (lessonId, done) => {
+    const [slug, progress] = progressOf(lessonId);
+    const rest = progress.done.filter((id) => id !== lessonId);
+    lessonProgress[slug] = { ...progress, done: done ? [...rest, lessonId] : rest };
+    return done;
+  },
+  saveLessonPosition: async (lessonId, positionSeconds) => {
+    const [slug, progress] = progressOf(lessonId);
+    lessonProgress[slug] = { ...progress, resume: { lessonId, positionSeconds: Math.floor(positionSeconds) } };
+  },
 };
+
+/** The sample progress of the course a lesson is in. */
+function progressOf(lessonId: string): [string, LessonProgress] {
+  const course = courseDetails.find((c) => c.modules.some((m) => m.lessons.some((l) => l.id === lessonId)));
+  if (!course) throw new Error(`No sample course has lesson ${lessonId}`);
+  return [course.slug, lessonProgress[course.slug] ?? { done: [], resume: null }];
+}

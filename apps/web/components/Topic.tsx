@@ -16,7 +16,7 @@ import { Timecode } from "@/components/ui/Timecode";
 import { VideoThumb } from "@/components/ui/VideoThumb";
 import { Button } from "@/components/ui/Button";
 import { api } from "@/lib/api";
-import { categoryHref, courseHref, playHref, topicHref } from "@/lib/links";
+import { categoryHref, courseHref, sectionHref, topicHref } from "@/lib/links";
 import { MaybeLink, SmartLink } from "@/components/ui/SmartLink";
 import type { CourseProgress, LadderStep, Level, Section, TopicDetail } from "@/lib/types";
 import { longVideo, newestFirst, sectionLength, sectionRange } from "@/lib/sections";
@@ -166,8 +166,9 @@ function TopicView({ topic, watched, progress }: { topic: TopicDetail; watched: 
               Learn it in order
             </h2>
             <p className={`${styles.ladderNote} c-2`}>
-              {NUMBERS[topic.ladder.length] ?? topic.ladder.length} sections, {formatLength(ladderSeconds)}. Picked by
-              Subham from the {topic.sectionCount}.
+              {topic.ladder.length === 0
+                ? "Subham has not picked an order for this topic yet. Its sections are below."
+                : `${NUMBERS[topic.ladder.length] ?? topic.ladder.length} sections, ${formatLength(ladderSeconds)}. Picked by Subham from the ${topic.sectionCount}.`}
             </p>
             <ol className={styles.ladder}>
               {topic.ladder.map((step, i) => {
@@ -231,7 +232,7 @@ function TopicView({ topic, watched, progress }: { topic: TopicDetail; watched: 
           </aside>
         </div>
 
-        <AllSections sections={topic.sections} />
+        <AllSections slug={topic.slug} first={topic.sections} firstNext={topic.sectionsNextOffset} total={topic.sectionCount} />
       </div>
     </main>
   );
@@ -248,7 +249,7 @@ function Stat({ value, label }: { value: string; label: string }) {
 
 function LadderCard({ section, state }: { section: Section; state: "done" | "next" | "todo" }) {
   const seconds = sectionLength(section);
-  const href = playHref(section);
+  const href = sectionHref(section.id);
   return (
     <div className={styles.step}>
       <VideoThumb youtubeId={section.video.externalId} size="md" className={styles.stepThumb} />
@@ -295,14 +296,43 @@ function sortSections(sections: Section[], order: Order): Section[] {
   });
 }
 
-function AllSections({ sections }: { sections: Section[] }) {
+interface AllSectionsProps {
+  slug: string;
+  /** The first page, with the topic. */
+  first: Section[];
+  firstNext: number | null;
+  total: number;
+}
+
+/** Every section of the topic: the first page, and the rest a page at a time on request. */
+function AllSections({ slug, first, firstNext, total }: AllSectionsProps) {
   const [order, setOrder] = useState<Order>("newest");
+  const [sections, setSections] = useState(first);
+  const [next, setNext] = useState(firstNext);
+  const [more, setMore] = useState<"idle" | "loading" | "failed">("idle");
   const sorted = sortSections(sections, order);
+
+  async function showMore() {
+    if (next === null) return;
+    setMore("loading");
+    try {
+      const page = await api.topicSections(slug, next);
+      // A section the first pages already hold (the catalog moved meanwhile) is not shown twice.
+      setSections((held) => {
+        const seen = new Set(held.map((s) => s.id));
+        return [...held, ...page.sections.filter((s) => !seen.has(s.id))];
+      });
+      setNext(page.nextOffset);
+      setMore("idle");
+    } catch {
+      setMore("failed");
+    }
+  }
   return (
     <section className={styles.all} aria-labelledby="all-sections">
       <SectionHeading
         id="all-sections"
-        title={`All ${sections.length} sections`}
+        title={sections.length < total ? `${sections.length} of ${total} sections` : `All ${sections.length} sections`}
         aside={
           <div className={styles.orders} role="group" aria-label="Order">
             {ORDERS.map(([value, label]) => (
@@ -327,7 +357,7 @@ function AllSections({ sections }: { sections: Section[] }) {
             {sorted.map((s) => (
               <tr key={s.id}>
                 <td>
-                  <SmartLink href={playHref(s)} className={styles.rowLink}>
+                  <SmartLink href={sectionHref(s.id)} className={styles.rowLink}>
                     <VideoThumb youtubeId={s.video.externalId} size="md" className={styles.rowThumb} />
                     <span>{s.title}</span>
                   </SmartLink>
@@ -345,7 +375,7 @@ function AllSections({ sections }: { sections: Section[] }) {
                 <td className={styles.play}>
                   <Timecode
                     seconds={s.startSeconds}
-                    href={playHref(s)}
+                    href={sectionHref(s.id)}
                     label={s.title}
                     hours={longVideo(s)}
                   />
@@ -358,6 +388,18 @@ function AllSections({ sections }: { sections: Section[] }) {
           </tbody>
         </table>
       </div>
+      {next !== null && (
+        <div className={styles.more}>
+          <Button onClick={showMore} disabled={more === "loading"}>
+            {more === "loading" ? "Loading sections" : "Show more sections"}
+          </Button>
+          {more === "failed" && (
+            <p className="t-small c-2" role="alert">
+              The next sections did not load. Try again.
+            </p>
+          )}
+        </div>
+      )}
     </section>
   );
 }

@@ -1,0 +1,21 @@
+meta {
+  name: section missing
+  type: http
+  seq: 13
+}
+
+post {
+  url: {{baseUrl}}/catalog/section
+  body: json
+  auth: none
+}
+
+body:json {
+  { "id": "00000000-0000-4000-8000-000000000000" }
+}
+
+tests {
+  test("answers NOT_FOUND for a section that does not exist or does not show", function () {
+    expect(res.body.errorCode).to.equal("NOT_FOUND");
+  });
+}

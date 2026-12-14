@@ -16,6 +16,11 @@
   margin-top: 40px;
 }
 
+/* The same space above the "no courses yet" panel as above the grid it stands in for. */
+.empty {
+  margin-top: 40px;
+}
+
 .grid > li {
   display: flex;
 }
@@ -43,6 +48,10 @@
 
   .grid {
     grid-template-columns: minmax(0, 1fr);
+    margin-top: 24px;
+  }
+
+  .empty {
     margin-top: 24px;
   }
 }

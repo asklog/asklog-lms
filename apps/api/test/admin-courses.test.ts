@@ -330,6 +330,34 @@ describe("admin/course-publish and admin/course-delete", () => {
     expect((await call("admin/course", { courseId: id })).output.course.status).toBe("draft");
   });
 
+  it("runs beside a withdrawal that locks the video, then its sections, without a deadlock", async () => {
+    // A section lesson: publishing holds both its video and its section.
+    const id = await draft();
+    await call("admin/course-outline", { courseId: id, modules: [{ title: "A", lessons: [{ kind: "section", sectionId: section[K3S] }] }] });
+    const [k3s] = await db().select({ videoId: sections.videoId }).from(sections).where(eq(sections.id, section[K3S]!));
+    let answer: Promise<{ status: string; errorCode?: string }> | undefined;
+    try {
+      // As the ingest withdraws: the video first, then (while the publish waits) its sections.
+      await db().transaction(async (tx) => {
+        await tx
+          .update(videos)
+          .set({ availability: "unavailable", unavailableReason: "removed", unavailableSince: new Date() })
+          .where(eq(videos.id, k3s!.videoId));
+        answer = call("admin/course-publish", { courseId: id, published: true });
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        await tx.update(sections).set({ updatedAt: new Date() }).where(eq(sections.videoId, k3s!.videoId));
+      });
+      // Both finish: the withdrawal commits, and the publish then sees it.
+      expect(await answer).toMatchObject(refused("CONFLICT"));
+    } finally {
+      await db()
+        .update(videos)
+        .set({ availability: "available", unavailableReason: null, unavailableSince: null })
+        .where(eq(videos.id, k3s!.videoId));
+    }
+    expect((await call("admin/course", { courseId: id })).output.course.status).toBe("draft");
+  });
+
   it("refuses to publish with a lesson that cannot play, naming it", async () => {
     const id = await draft();
     await call("admin/course-outline", { courseId: id, modules: [{ title: "A", lessons: [{ kind: "video", videoId: video[WITHDRAWN] }] }] });

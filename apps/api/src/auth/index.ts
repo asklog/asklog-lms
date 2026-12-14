@@ -3,7 +3,7 @@
  * session guards in ./session.ts. Everything is built on first use from the
  * environment and the shared database pool.
  */
-import { AUTH_BASE_PATH, AUTH_ERRORS } from "@asklog-lms/contracts";
+import { AUTH_BASE_PATH, AUTH_ERRORS, AUTH_METHODS_PATH, type SignInMethods } from "@asklog-lms/contracts";
 import cors from "cors";
 import { Router, type RequestHandler } from "express";
 import { toNodeHandler } from "better-auth/node";
@@ -16,6 +16,7 @@ export interface AuthRuntime {
   config: AuthConfig;
   /** Null when AUTH_SECRET is not set: sign-in is off. */
   auth: Auth | null;
+  methods: SignInMethods;
 }
 
 let runtime: AuthRuntime | undefined;
@@ -25,7 +26,12 @@ export function authRuntime(): AuthRuntime {
   const config = loadAuthConfig();
   const sendSignInEmail = createEmailSender(config);
   const auth = config.authSecret ? createAuth({ ...config, authSecret: config.authSecret }, db(), sendSignInEmail) : null;
-  runtime = { config, auth };
+  const methods = {
+    github: Boolean(auth && config.github),
+    google: Boolean(auth && config.google),
+    email: Boolean(auth && sendSignInEmail),
+  };
+  runtime = { config, auth, methods };
   return runtime;
 }
 
@@ -51,7 +57,17 @@ export function webCors(): RequestHandler {
 /** better-auth under /auth. It reads the raw body itself, so mount it before any body parser. */
 export function authRouter(): Router {
   const router = Router();
-  const { auth } = authRuntime();
+  const { auth, methods } = authRuntime();
+  router.get(AUTH_METHODS_PATH, (_req, res) => {
+    res.json(methods);
+  });
+  // With sign-in off no one can be signed in: say so, as better-auth does,
+  // rather than fail the session check every page makes.
+  if (!auth) {
+    router.get(`${AUTH_BASE_PATH}/get-session`, (_req, res) => {
+      res.json(null);
+    });
+  }
   router.all(
     `${AUTH_BASE_PATH}/*splat`,
     auth
