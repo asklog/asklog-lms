@@ -355,7 +355,25 @@ async function topicsNamed(tx: Tx, refs: TopicRef[], counts: LoadCounts, now: Da
     const live = matches.find((topic) => topic.status !== "rejected");
     if (live) {
       if (live.status === "proposed") {
-        await tx.update(topics).set({ status: "approved", updatedAt: now }).where(eq(topics.id, live.id));
+        // Publish only the file's metadata. A concurrent review takes
+        // precedence, including a rejection while we waited to update.
+        const promoted = await tx
+          .update(topics)
+          .set({
+            ...(ref.bySlug && { name: ref.name }),
+            description: ref.description,
+            aliases: [],
+            categoryId: null,
+            status: "approved",
+            updatedAt: now,
+          })
+          .where(and(eq(topics.id, live.id), eq(topics.status, "proposed")))
+          .returning({ id: topics.id });
+        if (!promoted.length) {
+          const [reviewed] = await tx.select({ status: topics.status }).from(topics).where(eq(topics.id, live.id));
+          if (reviewed?.status === "approved") ids.add(live.id);
+          continue;
+        }
         counts.topicsApproved++;
       }
       ids.add(live.id);
