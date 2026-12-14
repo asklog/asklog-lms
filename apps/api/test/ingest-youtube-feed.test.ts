@@ -21,6 +21,10 @@ const FEED = `<?xml version="1.0" encoding="UTF-8"?>
    <media:thumbnail url="https://i2.ytimg.com/vi/mdafmzOEzWU/hqdefault.jpg" width="480" height="360"/>
    <media:description>Live Coding &amp; Real-World Software Development
 0:00 Intro</media:description>
+   <media:community>
+    <media:starRating count="19" average="5.00" min="1" max="5"/>
+    <media:statistics views="724"/>
+   </media:community>
   </media:group>
  </entry>
  <entry>
@@ -46,6 +50,7 @@ describe("parseFeed", () => {
         description: "Live Coding & Real-World Software Development\n0:00 Intro",
         publishedAt: new Date("2026-12-06T19:15:24Z"),
         thumbnailUrl: "https://i2.ytimg.com/vi/mdafmzOEzWU/hqdefault.jpg",
+        viewCount: 724,
       },
       {
         // An id that looks like a number stays a string.
@@ -55,6 +60,7 @@ describe("parseFeed", () => {
         description: "",
         publishedAt: new Date("2026-12-01T00:00:00Z"),
         thumbnailUrl: null,
+        viewCount: null,
       },
     ]);
   });

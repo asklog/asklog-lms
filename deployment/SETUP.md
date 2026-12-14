@@ -660,6 +660,21 @@ migrations it applied:
 kubectl -n asklog-lms logs deploy/asklog-lms-api -c migrate
 ```
 
+## Allowing the nightly ingest
+
+The Argo CD project lists every kind the app may create, and is applied by
+hand (step 10). The release that adds the YouTube ingest also adds `CronJob`
+to it, so re-apply it once, **before** that release syncs (Argo CD does not
+sync a kind its project does not permit):
+
+```sh
+kubectl apply -f https://raw.githubusercontent.com/asklog/asklog-lms/main/deployment/argocd/project.yaml
+```
+
+**Check:** `kubectl -n argocd get appproject asklog-lms -o yaml | grep -A1 'group: batch'`
+shows `kind: CronJob`. After the next sync,
+`kubectl -n asklog-lms get cronjob asklog-lms-ingest` lists it.
+
 ---
 
 ## Loading stream content

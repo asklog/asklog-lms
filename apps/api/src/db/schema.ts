@@ -176,8 +176,8 @@ export const videos = pgTable(
       "videos_unavailable_check",
       sql`(availability = 'available' and unavailable_reason is null and unavailable_since is null) or (availability = 'unavailable' and unavailable_reason is not null and unavailable_since is not null)`,
     ),
-    // An available video has a length to play (src/ingest/eligibility.ts: no
-    // known length is not_ready); an unavailable one may have none.
+    // An available video has a length to play (no known length is
+    // not_ready); an unavailable one may have none.
     check("videos_available_duration_check", sql`availability <> 'available' or (duration_seconds is not null and duration_seconds > 0)`),
     check(
       "videos_playback_confirmed_check",
