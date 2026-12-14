@@ -17,6 +17,8 @@ export function TabBar() {
   const path = usePathname();
   // Pages with their own phone bar (lib/routes.ts) get the whole screen.
   if (ownsPhoneChrome(path)) return null;
+  // Admin has its own Topics and Courses. Keep the learner tabs out of the editor.
+  if (path === "/admin" || path.startsWith("/admin/")) return null;
   // The sign-in page is a screen of its own.
   if (path === "/sign-in") return null;
   return (

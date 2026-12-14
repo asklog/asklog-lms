@@ -72,9 +72,12 @@ export const adminCourseSummarySchema = z.object({
 });
 export type AdminCourseSummary = z.infer<typeof adminCourseSummarySchema>;
 
+const outlineVersion = z.string().regex(/^[a-f0-9]{64}$/);
+
 /** A course with its outline, in order. */
 export const adminCourseSchema = z.object({
   course: adminCourseSummarySchema,
+  outlineVersion,
   modules: z.array(adminCourseModuleSchema),
 });
 export type AdminCourse = z.infer<typeof adminCourseSchema>;
@@ -124,6 +127,8 @@ export const adminCourseCreateOutput = adminCourseSchema;
 export const adminCourseUpdateInput = z
   .object({
     courseId: id,
+    // Compare just the fields being edited, allowing independent edits to coexist.
+    expected: z.object(courseFields).strict(),
     slug: editableFields.slug.optional(),
     title: editableFields.title.optional(),
     goal: editableFields.goal.optional(),
@@ -152,6 +157,8 @@ const outlineLesson = z.discriminatedUnion("kind", [
 export const adminCourseOutlineInput = z
   .object({
     courseId: id,
+    // The version returned with the outline on which these edits were based.
+    outlineVersion,
     modules: z
       .array(z.object({ id: id.optional(), title, lessons: z.array(outlineLesson) }).strict())
       .max(COURSE_MODULES_MAX),

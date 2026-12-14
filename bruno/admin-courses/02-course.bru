@@ -18,6 +18,10 @@ body:json {
   { "courseId": "{{courseId}}" }
 }
 
+script:post-response {
+  if (res.body.status === "ok") bru.setVar("outlineVersion", res.body.output.outlineVersion);
+}
+
 tests {
   // Without an admin's session cookie in the environment, every admin function asks for sign-in.
   test("shows the course's outline", function () {
@@ -26,6 +30,7 @@ tests {
       expect(res.body.errorCode).to.equal("UNAUTHENTICATED");
       return;
     }
+    expect(res.body.output.outlineVersion).to.match(/^[a-f0-9]{64}$/);
     expect(res.body.output.modules).to.be.an("array");
   });
 }
