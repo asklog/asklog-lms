@@ -34,3 +34,4 @@ next-env.d.ts
 
 # Agents' answers kept by `pnpm topics propose` (apps/api/src/scripts/topics.ts).
 /apps/api/.topics/
+/apps/api/.topics-*.json

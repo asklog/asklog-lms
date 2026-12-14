@@ -8,8 +8,8 @@
  *
  * `propose` exports the sections that have no topics yet, hands them to a
  * coding agent on this machine (Claude Code or Codex, on the streamer's own
- * subscription; no API key, nothing billed per call) with every tool turned
- * off, keeps its answer under .topics/, and imports it as proposals for the
+ * subscription; no API key, nothing billed per call) in a temporary directory,
+ * keeps its answer under .topics/, and imports it as proposals for the
  * admin to review. `--dry-run` stops before the import. `export` and `import`
  * are the same two halves, for running any other agent in between.
  */
@@ -51,7 +51,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     limit <= 500 &&
     ((command === "propose" && positionals.length === 1 && AGENTS.includes(values.agent as Agent)) ||
       (command === "export" && positionals.length === 1) ||
-      (command === "import" && positionals.length === 2 && !!values.by));
+      (command === "import" && positionals.length === 2 && !!values.by?.trim() && !values["dry-run"]));
   if (!usable) {
     console.error(USAGE);
     return 64;
@@ -73,17 +73,21 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     const agent = values.agent as Agent;
     const input = await proposalInput({ limit });
     if (input.sections.length === 0) {
-      console.log("[topics] every section already has topics; nothing to propose");
+      console.log("[topics] no eligible untagged sections");
       return 0;
     }
     const run = `${agent}-${stamp()}`;
     console.log(`[topics] asking ${agent} about ${input.sections.length} sections (run ${run})`);
     const answer = await askAgent(agent, `${input.instructions}\n\nInput:\n${JSON.stringify({ ...input, instructions: undefined })}`);
-    await mkdir(".topics", { recursive: true });
+    await mkdir(".topics", { recursive: true, mode: 0o700 });
     const saved = join(".topics", `${run}.txt`);
-    await writeFile(saved, answer);
+    await writeFile(saved, answer, { flag: "wx", mode: 0o600 });
     const proposal = parseProposal(answer);
     console.log(`[topics] ${agent} proposed ${proposal.topics.length} new topics for ${proposal.sections.length} sections; answer kept in ${saved}`);
+    const exported = new Set(input.sections.map((s) => s.sectionId));
+    if (proposal.sections.some((s) => !exported.has(s.sectionId))) {
+      throw new Error("The agent included a section outside this export");
+    }
     if (values["dry-run"]) return 0;
     report(await importProposals(proposal, { proposedBy: agent, sourceRun: run }));
     return 0;
@@ -100,22 +104,32 @@ function report(result: ImportResult): void {
   for (const note of result.notes) console.log(`[topics]   ${note}`);
 }
 
-/** Runs the agent headless with no tools, the prompt on stdin; resolves to its answer. */
+/** Run outside the project with a minimal environment. Never forward database credentials. */
 async function askAgent(agent: Agent, prompt: string): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "asklog-topics-"));
   const last = join(dir, "answer.txt");
-  const [command, args] =
+  const args =
     agent === "claude"
-      ? (["claude", ["-p", "--output-format", "text", "--tools", ""]] as const)
-      : (["codex", ["exec", "--skip-git-repo-check", "--sandbox", "read-only", "--output-last-message", last, "-"]] as const);
+      ? ["-p", "--output-format", "text", "--tools", "", "--strict-mcp-config", "--no-session-persistence", "--setting-sources", ""]
+      : [
+          "exec", "--skip-git-repo-check", "--sandbox", "read-only", "--ephemeral", "--ignore-user-config",
+          "--disable", "shell_tool", "--disable", "multi_agent", "--output-last-message", last, "-",
+        ];
   try {
     const stdout = await new Promise<string>((resolve, reject) => {
-      const child = spawn(command, args, { stdio: ["pipe", "pipe", "inherit"], timeout: AGENT_TIMEOUT_MS });
+      const { PATH, HOME, LANG, CODEX_HOME, CLAUDE_CONFIG_DIR } = process.env;
+      const child = spawn(agent, args, {
+        cwd: dir,
+        env: { PATH, HOME, LANG, CODEX_HOME, CLAUDE_CONFIG_DIR },
+        stdio: ["pipe", "pipe", "ignore"],
+        timeout: AGENT_TIMEOUT_MS,
+      });
+      child.stdin.on("error", reject);
       let out = "";
       child.stdout.setEncoding("utf8").on("data", (chunk: string) => (out += chunk));
-      child.on("error", (error) => reject(new Error(`Could not start ${command}: ${error.message}`)));
+      child.on("error", (error) => reject(new Error(`Could not start ${agent}: ${error.message}`)));
       child.on("close", (code, signal) =>
-        code === 0 ? resolve(out) : reject(new Error(`${command} exited with ${signal ?? `code ${code}`}`)),
+        code === 0 ? resolve(out) : reject(new Error(`${agent} exited with ${signal ?? `code ${code}`}`)),
       );
       child.stdin.end(prompt);
     });
