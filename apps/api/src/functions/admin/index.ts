@@ -15,6 +15,8 @@ import {
   adminCourseUpdateOutput,
   adminLibraryInput,
   adminLibraryOutput,
+  adminSectionAvailabilityInput,
+  adminSectionAvailabilityOutput,
   adminSessionInput,
   adminSessionOutput,
   adminTopicSectionUpdateInput,
@@ -33,6 +35,7 @@ import {
 import type { AnyApiFunction } from "../../core/types.js";
 import { db } from "../../db/client.js";
 import { createCourse, deleteCourse, getCourse, library, listCourses, publishCourse, saveOutline, updateCourse } from "./courses.js";
+import { sectionAvailability } from "./sections.js";
 import { listTopics, updateTopic, updateTopicSection } from "./topics.js";
 import { listVideos, resolveFlag, updateVideo } from "./videos.js";
 
@@ -49,6 +52,13 @@ export const functions: AnyApiFunction[] = [
     inputSchema: adminSessionInput,
     outputSchema: adminSessionOutput,
     run: async (_input, { caller }) => ({ id: caller.id, role: caller.role }),
+  },
+  {
+    name: "section-availability",
+    auth: "admin",
+    inputSchema: adminSectionAvailabilityInput,
+    outputSchema: adminSectionAvailabilityOutput,
+    run: async ({ sectionIds }) => sectionAvailability(db(), sectionIds),
   },
   {
     name: "topics",

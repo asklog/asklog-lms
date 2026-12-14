@@ -28,12 +28,12 @@ export function Editor({ adminId, initial, reload }: { adminId: string; initial:
   const [mode, setMode] = useState<"edit" | "preview" | "publish">("edit");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [conflict, setConflict] = useState(false);
+  const [conflict, setConflict] = useState("");
   const panel = useRef<HTMLDivElement>(null);
   const alert = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (error) alert.current?.scrollIntoView?.({ block: "nearest" });
-  }, [error]);
+    if (error || conflict) alert.current?.scrollIntoView?.({ block: "nearest" });
+  }, [error, conflict]);
   const drag = useRef<Selection>(null);
   const [previewId, resetPreview] = useState(0);
   const dirty = draft !== course.draft;
@@ -69,7 +69,13 @@ export function Editor({ adminId, initial, reload }: { adminId: string; initial:
     edit(copy);
     localDrafts.set(key, { revision: course.revision, draft: copy });
     setDraft(copy);
-    if (!conflict) setError("");
+    setError("");
+  }
+
+  function discard() {
+    if (dirty && !window.confirm("Discard local edits and load the current draft?")) return;
+    localDrafts.delete(key);
+    reload();
   }
 
   function move(from: NonNullable<Selection>, to: NonNullable<Selection>) {
@@ -126,10 +132,10 @@ export function Editor({ adminId, initial, reload }: { adminId: string; initial:
       if (localDrafts.get(key)?.draft === draft) localDrafts.delete(key);
       setCourse(saved);
       setDraft(saved.draft);
-      setConflict(false);
+      setConflict("");
     } catch (e) {
-      setError(failureText(e));
-      setConflict(e instanceof AdminError && e.code === "CONFLICT");
+      if (e instanceof AdminError && e.code === "CONFLICT") setConflict(failureText(e));
+      else setError(failureText(e));
     } finally {
       setBusy(false);
       setMode("edit");
@@ -161,20 +167,11 @@ export function Editor({ adminId, initial, reload }: { adminId: string; initial:
       </div>
       {restored && dirty && !conflict && <div className={s.between}>
         <p className="t-small c-2">Restored unsaved changes from this tab.</p>
-        <Button onClick={() => {
-          if (!window.confirm("Discard local edits and load the current draft?")) return;
-          localDrafts.delete(key);
-          reload();
-        }}>Discard changes</Button>
+        <Button onClick={discard}>Discard changes</Button>
       </div>}
-      {error && <div role="alert" ref={alert} className={s.error}>
-        {error}
-        {conflict && <Button onClick={() => {
-          if (!dirty || window.confirm("Discard local edits and load the current draft?")) {
-            localDrafts.delete(key);
-            reload();
-          }
-        }}>Reload draft</Button>}
+      {(conflict || error) && <div role="alert" ref={alert} className={s.error}>
+        {conflict && <>{conflict}<Button onClick={discard}>Reload draft</Button></>}
+        {error && <p>{error}</p>}
       </div>}
       {mode === "publish" && <section className={s.panel}>
         <h2 className="t-h3">Publish version {course.revision}?</h2>

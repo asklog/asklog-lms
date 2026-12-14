@@ -7,12 +7,11 @@ import { Button } from "@/components/ui/Button";
 import { ErrorState, LoadingState } from "@/components/ui/States";
 import { adminCall, failureText } from "@/lib/admin";
 import { useSession } from "@/lib/auth";
+import { adminCourseHref } from "@/lib/links";
 import { useLoad } from "@/lib/useLoad";
 import { Version, type Course, type List } from "./Version";
 import { Editor } from "./Editor";
 import s from "./Builder.module.css";
-
-const href = (slug: string) => `/admin/courses?type=guided&slug=${encodeURIComponent(slug)}`;
 
 export function GuidedCourses() {
   const slug = useSearchParams().get("slug");
@@ -49,7 +48,7 @@ function Directory() {
     setError("");
     try {
       const result = await adminCall<Course>("guided-create", { title, slug });
-      router.push(href(result.slug));
+      router.push(adminCourseHref({ guided: true, slug: result.slug }));
     } catch (e) {
       setBusy(false);
       setError(failureText(e));
@@ -95,7 +94,7 @@ function Directory() {
                   <h3 className="t-h3">{course.title}</h3>
                   <span className="t-small c-2">{course.slug} · <Version course={course} /></span>
                 </div>
-                <Button href={href(course.slug)} iconEnd="arrowRight" aria-label={`Edit ${course.title}`}>Edit</Button>
+                <Button href={adminCourseHref({ guided: true, slug: course.slug })} iconEnd="arrowRight" aria-label={`Edit ${course.title}`}>Edit</Button>
               </div>
             </div>
           ))}
