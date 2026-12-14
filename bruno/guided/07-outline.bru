@@ -1,0 +1,28 @@
+meta {
+  name: guided/outline
+  type: http
+  seq: 7
+}
+
+post {
+  url: {{baseUrl}}/guided/outline
+  body: json
+  auth: none
+}
+
+body:json {
+  {"slug":"{{guidedSlug}}"}
+}
+
+tests {
+  test("guided/outline", function () {
+    expect(res.status).to.equal(200);
+    if (res.body.status === "error" && !bru.getEnvVar("adminCookie")) {
+      expect(res.body.errorCode).to.equal("NOT_FOUND");
+      return;
+    }
+    expect(res.body.status).to.equal("ok");
+    const output = res.body.output;
+    expect(output.modules[0].steps[0]).not.to.have.property('body');
+  });
+}

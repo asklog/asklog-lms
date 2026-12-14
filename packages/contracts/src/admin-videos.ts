@@ -33,6 +33,8 @@ export const adminVideoCourseSchema = z.object({
   slug: z.string(),
   title: z.string(),
   status: z.enum(COURSE_STATUSES),
+  /** Guided courses use their own editor, addressed by slug. */
+  guided: z.literal(true).optional(),
 });
 
 export const adminVideoSchema = z.object({

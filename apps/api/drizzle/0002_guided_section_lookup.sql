@@ -1,0 +1,2 @@
+CREATE INDEX "guided_enrollments_version_idx" ON "guided_enrollments" USING btree ("course_id","version");--> statement-breakpoint
+CREATE INDEX "guided_versions_sections_idx" ON "guided_versions" USING gin (jsonb_path_query_array("outline", '$.modules[*].steps[*].sectionId'));

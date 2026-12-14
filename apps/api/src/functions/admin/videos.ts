@@ -5,6 +5,7 @@
  */
 import type { AdminVideo, AdminVideoFilter, AdminVideosOutput, AdminVideosQuery } from "@asklog-lms/contracts";
 import { and, asc, count, eq, inArray, isNotNull, isNull, sql, type SQL } from "drizzle-orm";
+import { guidedVideoUses } from "../../catalog/guided.js";
 import { nextPageReachable } from "../../catalog/read.js";
 import { ApiError } from "../../core/errors.js";
 import type { Db } from "../../db/client.js";
@@ -114,6 +115,7 @@ async function withCourses(db: Db, rows: VideoRow[]): Promise<AdminVideo[]> {
         .where(inArray(lessonVideo, ids))
         .orderBy(asc(courses.slug))
     : [];
+  if (ids.length) uses.push(...await guidedVideoUses(db, ids));
   return rows.map((row) => ({
     id: row.id,
     externalId: row.externalId,

@@ -33,6 +33,7 @@
  */
 import { TOPIC_SLUG, type StreamContent, type StreamSection, type TopicCatalog } from "@asklog-lms/contracts";
 import { and, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
+import { guidedVideoUses, noGuidedReference } from "../catalog/guided.js";
 import type { Db } from "../db/client.js";
 import { channels, lessons, progress, sections, sectionTopics, topics, videos } from "../db/schema.js";
 
@@ -237,7 +238,8 @@ async function video(
       .leftJoin(sections, eq(sections.id, lessons.sectionId))
       .where(or(eq(lessons.videoId, stored.id), eq(sections.videoId, stored.id)))
       .limit(1);
-    if (used && (stored.flaggedAt === null || stored.flagResolvedAt !== null)) {
+    const needsFlag = stored.flaggedAt === null || stored.flagResolvedAt !== null;
+    if (needsFlag && (used || (await guidedVideoUses(tx, [stored.id]).limit(1)).length)) {
       Object.assign(change, { flaggedAt: now, flagResolvedAt: null, resolution: null });
     }
     // Nothing of a withdrawn video stays searchable.
@@ -315,6 +317,7 @@ async function videoSections(
       .where(
         and(
           inArray(sections.id, stale),
+          noGuidedReference,
           sql`not exists (select 1 from ${lessons} where ${lessons.sectionId} = ${sections.id})`,
           sql`not exists (select 1 from ${progress} where ${progress.sectionId} = ${sections.id})`,
         ),
