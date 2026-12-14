@@ -15,15 +15,18 @@ export default function Page() {
     <main className={`container ${styles.page}`}>
       <h1 className="t-h1">Privacy</h1>
       <p className={`${styles.lede} c-2`}>
-        Search, topics and every section are open without an account. Signing in only saves your course progress,
-        and this page lists everything that keeps.
+        Search, topics and every section are open without an account. Sign in to save your course progress; this
+        page lists everything an account keeps.
       </p>
 
       <div className={styles.body}>
         <h2 className="t-h3">When you sign in</h2>
         <p>You sign in with GitHub, Google or a link sent to your email. From that we keep:</p>
         <ul>
-          <li>your name, email address and profile picture link, as GitHub or Google share them;</li>
+          <li>
+            your email address, and with GitHub or Google also your name and profile picture link, as they share
+            them;
+          </li>
           <li>the ID GitHub or Google uses for you, so the same account opens next time;</li>
           <li>
             the access and refresh tokens they hand back, encrypted, with their scopes and expiry times. They are
@@ -36,8 +39,9 @@ export default function Page() {
           contacts or files. An account is only made for an email address the provider has verified.
         </p>
         <p>
-          A sign-in link sent by email works once and expires after {SIGN_IN_LINK_MINUTES} minutes. We keep the
-          address it was sent to, with a hashed copy of the link, until it is used or, once expired, cleared away.
+          A sign-in link sent by email works once and expires after {SIGN_IN_LINK_MINUTES} minutes. Your account keeps
+          your email address either way. Sending the link also makes a separate, temporary record of the address and
+          a hashed copy of the link, which is cleared when the link is used or, once expired, cleaned up.
           The page to return you to travels in the link itself, and while you sign in with GitHub or Google it is
           held briefly with the sign-in attempt.
         </p>
@@ -86,7 +90,8 @@ export default function Page() {
         <p>
           Signing out ends the session. To have your account and progress deleted, write to{" "}
           <a href="mailto:asklogai@gmail.com">asklogai@gmail.com</a> from the address you signed in with. Deleting
-          the account removes its sessions, linked GitHub or Google accounts and progress with it.
+          the account removes its sessions, its links to your GitHub or Google accounts (with the stored tokens) and
+          its progress. Your accounts at GitHub and Google are not affected.
         </p>
       </div>
     </main>

@@ -267,7 +267,7 @@ export function SignIn() {
                 {copy.title}
               </h2>
               <p className={styles.intro}>
-                Free. Search and every section stay open without an account; signing in only saves course
+                Free. Search and every section stay open without an account; sign in to save your course
                 progress. {copy.back}
               </p>
 
