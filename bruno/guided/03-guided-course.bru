@@ -1,0 +1,32 @@
+meta {
+  name: admin/guided-course
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{baseUrl}}/admin/guided-course
+  body: json
+  auth: none
+}
+
+headers {
+  Cookie: {{adminCookie}}
+}
+
+body:json {
+  {"slug":"{{guidedSlug}}"}
+}
+
+tests {
+  test("admin/guided-course", function () {
+    expect(res.status).to.equal(200);
+    if (!bru.getEnvVar("adminCookie")) {
+      expect(res.body.errorCode).to.equal("UNAUTHENTICATED");
+      return;
+    }
+    expect(res.body.status).to.equal("ok");
+    const output = res.body.output;
+    expect(output.slug).to.equal(bru.getEnvVar('guidedSlug'));
+  });
+}

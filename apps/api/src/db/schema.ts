@@ -32,6 +32,7 @@ import {
   type Chapter,
   type ChannelSource,
   type CourseStatus,
+  type GuidedDraft,
   type IngestRunKind,
   type IngestRunStatus,
   type IngestRunTrigger,
@@ -548,5 +549,73 @@ export const progress = pgTable(
     uniqueIndex("progress_user_video_idx").on(t.userId, t.videoId).where(sql`video_id is not null`),
     check("progress_target_check", sql`num_nonnulls(section_id, video_id) = 1`),
     check("progress_position_check", sql`position_seconds >= 0`),
+  ],
+);
+
+// Guided courses are independent of open video playlists. An entire ordered
+// draft is validated and saved together. Publishing copies that revision once.
+export const guidedCourses = pgTable(
+  "guided_courses",
+  {
+    id: id(),
+    slug: text().notNull().unique(),
+    revision: integer().notNull().default(1),
+    draft: jsonb().$type<GuidedDraft>().notNull(),
+    publishedVersion: integer(),
+    updatedAt: updatedAt(),
+  },
+  () => [
+    slugCheck("guided_courses"),
+    check("guided_revision_check", sql`revision > 0 and published_version between 1 and revision`),
+  ],
+);
+
+export const guidedVersions = pgTable(
+  "guided_versions",
+  {
+    courseId: uuid().notNull().references(() => guidedCourses.id),
+    version: integer().notNull(),
+    outline: jsonb().$type<GuidedDraft>().notNull(),
+    publishedAt: at().notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.courseId, t.version] })],
+);
+
+export const guidedEnrollments = pgTable(
+  "guided_enrollments",
+  {
+    userId: text().notNull().references(() => users.id, { onDelete: "cascade" }),
+    courseId: uuid().notNull(),
+    version: integer().notNull(),
+    startedAt: at().notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.courseId] }),
+    foreignKey({
+      columns: [t.courseId, t.version],
+      foreignColumns: [guidedVersions.courseId, guidedVersions.version],
+    }),
+  ],
+);
+
+// Step IDs are local to the pinned outline. Neither a repeated section nor a
+// legacy progress mark can award credit in another placement.
+export const guidedProgress = pgTable(
+  "guided_progress",
+  {
+    userId: text().notNull(),
+    courseId: uuid().notNull(),
+    stepId: uuid().notNull(),
+    checked: integer().array().notNull().default([]),
+    positionSeconds: integer(),
+    completedAt: at(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.courseId, t.stepId] }),
+    foreignKey({
+      columns: [t.userId, t.courseId],
+      foreignColumns: [guidedEnrollments.userId, guidedEnrollments.courseId],
+    }).onDelete("cascade"),
+    check("guided_position_check", sql`position_seconds >= 0`),
   ],
 );

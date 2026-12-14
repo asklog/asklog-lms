@@ -1,0 +1,24 @@
+meta {
+  name: guided/courses
+  type: http
+  seq: 6
+}
+
+post {
+  url: {{baseUrl}}/guided/courses
+  body: json
+  auth: none
+}
+
+body:json {
+  {}
+}
+
+tests {
+  test("guided/courses", function () {
+    expect(res.status).to.equal(200);
+    expect(res.body.status).to.equal("ok");
+    const output = res.body.output;
+    expect(output.courses).to.be.an('array');
+  });
+}

@@ -1,0 +1,33 @@
+meta {
+  name: guided/submit
+  type: http
+  seq: 10
+}
+
+post {
+  url: {{baseUrl}}/guided/submit
+  body: json
+  auth: none
+}
+
+headers {
+  Cookie: {{sessionCookie}}
+}
+
+body:json {
+  {"slug":"{{guidedSlug}}","version":2,"stepId":"fe722273-c6cc-4562-8acf-8fca14c032a9","action":{"method":"manual"}}
+}
+
+tests {
+  test("guided/submit", function () {
+    expect(res.status).to.equal(200);
+    if (!bru.getEnvVar("sessionCookie")) {
+      expect(res.body.errorCode).to.equal("UNAUTHENTICATED");
+      return;
+    }
+    expect(res.body.status).to.equal("ok");
+    const output = res.body.output;
+    expect(output.done).to.equal(true);
+    expect(output.path.nextStepId).to.equal(null);
+  });
+}

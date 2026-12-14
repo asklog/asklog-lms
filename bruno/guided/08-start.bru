@@ -1,0 +1,32 @@
+meta {
+  name: guided/start
+  type: http
+  seq: 8
+}
+
+post {
+  url: {{baseUrl}}/guided/start
+  body: json
+  auth: none
+}
+
+headers {
+  Cookie: {{sessionCookie}}
+}
+
+body:json {
+  {"slug":"{{guidedSlug}}","version":2}
+}
+
+tests {
+  test("guided/start", function () {
+    expect(res.status).to.equal(200);
+    if (!bru.getEnvVar("sessionCookie")) {
+      expect(res.body.errorCode).to.equal("UNAUTHENTICATED");
+      return;
+    }
+    expect(res.body.status).to.equal("ok");
+    const output = res.body.output;
+    expect(output.version).to.equal(2);
+  });
+}
