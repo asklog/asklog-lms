@@ -5,7 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { seed } from "../scripts/sample-data.js";
 import { createApp } from "../src/app.js";
 import { db } from "../src/db/client.js";
-import { channels, videos } from "../src/db/schema.js";
+import { channels, sections, videos } from "../src/db/schema.js";
 import { functions } from "../src/functions/index.js";
 import { useTestDatabase } from "./helpers/database.js";
 
@@ -74,9 +74,25 @@ async function call(fn: string, data: unknown, user: string | null = "subham") {
 const refused = (errorCode: string) => ({ status: "error", errorCode });
 
 describe("admin video functions", () => {
+  it("checks a preview's sections together and drops withdrawn, missing and unapproved clips", async () => {
+    const [clip] = await db().select().from(sections).where(like(sections.title, "Installing k3s%"));
+    const [pending] = await db().select().from(sections).where(eq(sections.status, "proposed"));
+    const input = { sectionIds: [clip!.id, pending!.id, crypto.randomUUID(), clip!.id] };
+    const check = async () => (await call("admin/section-availability", input)).output.available;
+    expect(await check()).toEqual([clip!.id]);
+    try {
+      await call("admin/video-update", { videoId: clip!.videoId, excluded: true });
+      expect(await check()).toEqual([]);
+    } finally {
+      await call("admin/video-update", { videoId: clip!.videoId, excluded: false });
+    }
+    expect(await check()).toEqual([clip!.id]);
+  });
+
   it("ask for sign-in, and refuse anyone but an admin", async () => {
     for (const [fn, data] of [
       ["admin/videos", {}],
+      ["admin/section-availability", { sectionIds: [crypto.randomUUID()] }],
       ["admin/video-resolve", { videoId: video[WITHDRAWN], flaggedAt: FLAGGED_AT, resolution: "Replaced it" }],
       ["admin/video-update", { videoId: video[NEW], playbackConfirmed: true }],
     ] as const) {
