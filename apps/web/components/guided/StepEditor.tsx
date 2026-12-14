@@ -112,7 +112,7 @@ function Quiz({ rule, change }: RuleProps<"quiz">) {
       function edit(fn: (question: typeof q) => void) {
         change((v) => fn(v.questions[i]!));
       }
-      return <div className={s.question} key={i}>
+      return <div className={s.question} key={i} role="group" aria-label={`Question ${i + 1}`}>
         <div className={s.between}>
           <h4 className="t-eyebrow c-2">Question {i + 1}</h4>
           {rule.questions.length > 1 && <Remove label={`question ${i + 1}`} disabled={false} onClick={() => change((v) => {

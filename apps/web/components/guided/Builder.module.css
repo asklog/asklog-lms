@@ -178,5 +178,6 @@
 
 .row[data-state="Locked"] { color: var(--text-2); }
 .row[data-state="Locked"] .number { border-style: dashed; }
+.row[data-state="Unavailable"] .number { background: var(--danger-soft); color: var(--danger); border-color: var(--danger); }
 .row[data-state="Done"] .number { background: var(--teal); color: var(--on-teal); border-color: transparent; }
 .row[data-state="Next"] .number { border-color: var(--amber-ink); color: var(--amber-ink); }

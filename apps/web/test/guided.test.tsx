@@ -1,5 +1,5 @@
 import type { GuidedStep } from "@asklog-lms/contracts";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { Editor } from "@/components/guided/Editor";
@@ -97,6 +97,9 @@ it("keeps draft edits after a stale save and requires a deliberate reload", asyn
   text("Course title", "An edit");
   await click("Save draft");
   await screen.findByText(/Reload the newer/);
+  await click("Preview");
+  await click("Back to editor");
+  expect(screen.getByText(/Reload the newer/)).toBeTruthy();
   expect(screen.getByDisplayValue("An edit")).toBeTruthy();
   const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
   await click("Reload draft");
@@ -104,6 +107,48 @@ it("keeps draft edits after a stale save and requires a deliberate reload", asyn
   await click("Reload draft");
   expect(reload).toHaveBeenCalledOnce();
   confirm.mockRestore();
+});
+
+it("withholds playback and credit until a fresh preview confirms the clip is playable", async () => {
+  const sectionId = crypto.randomUUID();
+  const clip: GuidedStep = { ...task, kind: "section", sectionId };
+  const draft = { ...course.draft, modules: [{ title: "Setup", steps: [clip, quiz] }] };
+  call.mockRejectedValueOnce(new Error()).mockResolvedValueOnce({ available: [] }).mockResolvedValueOnce({ available: [sectionId] });
+  render(<Editor adminId={crypto.randomUUID()} initial={{ ...course, draft }} reload={vi.fn()} />);
+  await click("Preview");
+  await screen.findByText("Could not check stream sections");
+  expect(screen.queryByText("Mark done")).toBeNull();
+  await click("Try again");
+  await screen.findByText(/This section is unavailable/);
+  expect(button(/Prepare.*Unavailable/)).toBeTruthy();
+  expect(screen.queryByText("Mark done")).toBeNull();
+  expect(screen.queryByRole("link", { name: /Play section/ })).toBeNull();
+  expect(button(/Check knowledge.*Locked/)).toBeTruthy();
+  expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("0");
+  await click("Reset preview");
+  await screen.findByRole("link", { name: /Play section/ });
+  await click("Mark done");
+  expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("1");
+  expect(call.mock.calls).toEqual(Array(3).fill(["section-availability", { sectionIds: [sectionId] }]));
+});
+
+it("names each question group in the editor and preview even when answer labels repeat", async () => {
+  render(<Editor adminId={crypto.randomUUID()} initial={course} reload={vi.fn()} />);
+  await click(/Check knowledge/);
+  await click("+ Add question");
+  const group = (name: string) => within(screen.getByRole("group", { name }));
+  const second = group("Question 2");
+  await userEvent.type(second.getByLabelText("Prompt"), "Ready?");
+  await userEvent.type(second.getByLabelText("Answer 1"), "Yes");
+  await userEvent.type(second.getByLabelText("Answer 2"), "No");
+  await userEvent.click(second.getByLabelText("Correct answer 2"));
+  expect((group("Question 1").getByLabelText("Correct answer 1") as HTMLInputElement).checked).toBe(true);
+  await click("Preview");
+  await click("Mark done");
+  await userEvent.click(group("Pick one").getByRole("radio", { name: "Yes" }));
+  await userEvent.click(group("Ready?").getByRole("radio", { name: "No" }));
+  await click("Check answers");
+  expect(screen.getByText("Course complete")).toBeTruthy();
 });
 
 it("previews locks and quiz retries without making a learner call", async () => {
