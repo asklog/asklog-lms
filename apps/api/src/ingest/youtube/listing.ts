@@ -37,6 +37,7 @@ export async function channelListing(channelId: string, options: ChannelListingO
     return options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
   };
   const ids = new Set<string>();
+  const membersOnly = new Set<string>();
   const advertised = new Set<Tab>();
   const read = new Set<Tab>();
 
@@ -58,7 +59,8 @@ export async function channelListing(channelId: string, options: ChannelListingO
       const before = seen.size;
       for (const video of items.videos) {
         seen.add(video.id);
-        if (!video.membersOnly) ids.add(video.id);
+        if (video.membersOnly) membersOnly.add(video.id);
+        else ids.add(video.id);
       }
       if (seen.size === before) throw new Error(`YouTube channel page ${tab}, page ${pages}: no new videos`);
       if (!items.continuation) break;
@@ -80,6 +82,8 @@ export async function channelListing(channelId: string, options: ChannelListingO
   for (const tab of advertised) {
     if (!read.has(tab)) throw new Error(`YouTube channel page ${tab}: advertised tab was not read`);
   }
+  // A badge on any copy wins over unbadged copies on other tabs or pages.
+  for (const id of membersOnly) ids.delete(id);
   return ids;
 }
 

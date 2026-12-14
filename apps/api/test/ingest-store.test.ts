@@ -8,6 +8,7 @@
  */
 import { and, eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { getSection, search } from "../src/catalog/read.js";
 import { db } from "../src/db/client.js";
 import { channels, courseModules, courses, ingestRuns, lessons, progress, sections, sectionTopics, topics, users, videos } from "../src/db/schema.js";
 import { updateTopicSection } from "../src/functions/admin/topics.js";
@@ -323,6 +324,38 @@ describe("a video that goes away", () => {
 
     await expect(nightly).rejects.toThrow(error);
     expect(await catalog()).toEqual(before);
+  });
+
+  it.each(["streams", "videos"])("withdraws a confirmed duplicate badged members-only on %s alone", async (restrictedTab) => {
+    const id = "vid00000001";
+    const source = { feed: feed([feedVideo(id)]) };
+    await run(source);
+    await giveLength(id);
+    await run(source);
+    await updateVideo(db(), (await video(id))!.id, { playbackConfirmed: true }, "subham");
+    const [chapter] = await db()
+      .update(sections)
+      .set({ status: "approved", transcriptText: "private walkthrough" })
+      .where(eq(sections.startSeconds, 0))
+      .returning({ id: sections.id });
+    const query = { query: "walkthrough", limit: 10, offset: 0 };
+    expect((await getSection(chapter!)).transcript).toBe("private walkthrough");
+    expect((await search(query)).results).toHaveLength(1);
+
+    const copy = (tab: string) => lockup(id, restrictedTab === tab ? "Members only" : undefined);
+    const { fetch } = serving({
+      streams: page("streams", [copy("streams")], CHANNEL, ["videos"]),
+      videos: page("videos", [copy("videos"), lockup("upload00001")], CHANNEL, ["streams"]),
+    });
+    await run({
+      feed: feed([]),
+      listPublic: (channel, signal) => channelListing(channel, { fetch, signal }),
+    }, "reconcile");
+
+    expect((await search(query)).results).toEqual([]);
+    expect(await video(id)).toMatchObject({ availability: "unavailable", playbackConfirmedAt: null, playbackConfirmedBy: null });
+    expect(await db().select({ text: sections.transcriptText }).from(sections)).toEqual(Array(3).fill({ text: null }));
+    await expect(getSection(chapter!)).rejects.toMatchObject({ code: "NOT_FOUND" });
   });
 
   it("is withdrawn: unconfirmed, transcripts cleared, flagged when a course uses it", async () => {

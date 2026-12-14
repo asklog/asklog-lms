@@ -38,6 +38,17 @@ describe("channelListing", () => {
     expect([...(await channelListing(CHANNEL, { fetch }))].sort()).toEqual(["live0000001", "upload00001"]);
   });
 
+  it.each(["first", "last"])("excludes duplicate IDs when the members-only badge appears %s across pages", async (order) => {
+    const copies = [lockup("live0000001", "Members only"), lockup("live0000001")];
+    if (order === "last") copies.reverse();
+    const { fetch } = serving(
+      { streams: page("streams", [copies[0], more("next")]), videos: page("featured", []) },
+      { next: [copies[1], lockup("live0000002")] },
+    );
+
+    expect([...(await channelListing(CHANNEL, { fetch }))]).toEqual(["live0000002"]);
+  });
+
   it("recognizes advertised tab paths with a trailing slash or query string", async () => {
     const { fetch } = serving({
       streams: page("featured", []),
