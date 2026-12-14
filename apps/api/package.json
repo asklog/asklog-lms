@@ -20,7 +20,8 @@
     "db:migrate": "tsx src/db/migrate.ts",
     "db:seed": "tsx scripts/seed.ts",
     "load-content": "tsx scripts/load-content.ts",
-    "ingest": "tsx src/scripts/ingest.ts"
+    "ingest": "tsx src/scripts/ingest.ts",
+    "topics": "tsx src/scripts/topics.ts"
   },
   "dependencies": {
     "@asklog-lms/contracts": "workspace:*",
