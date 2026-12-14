@@ -1,6 +1,7 @@
 import type { GuidedDraft, GuidedStep } from "@asklog-lms/contracts";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
+import { Icon } from "@/components/ui/Icon";
 import { sectionHref } from "@/lib/links";
 import { kinds } from "./outline";
 import s from "./Builder.module.css";
@@ -10,8 +11,12 @@ import s from "./Builder.module.css";
 export function Preview({ draft, reset }: { draft: GuidedDraft; reset: () => void }) {
   const [done, setDone] = useState(new Set<string>());
   const [selected, select] = useState<string>();
+  const detail = useRef<HTMLElement>(null);
+  const [checks, setChecks] = useState<Record<string, number[]>>({});
   const steps = draft.modules.flatMap((m) => m.steps);
-  const next = steps.find((step) => step.required && !done.has(step.id));
+  const required = steps.filter((step) => step.required);
+  const completed = required.filter((step) => done.has(step.id)).length;
+  const next = required.find((step) => !done.has(step.id));
   const current = steps.find((step) => step.id === selected) ?? next;
   const byId = new Map(steps.map((step, i) => [step.id, i]));
   function blocker(step: GuidedStep) {
@@ -19,6 +24,17 @@ export function Preview({ draft, reset }: { draft: GuidedDraft; reset: () => voi
     if (step.gate === "sequence") return next && byId.get(next.id)! < byId.get(step.id)! ? next : undefined;
     if (!done.has(step.gate)) return steps[byId.get(step.gate)!];
   }
+  const locked = current && blocker(current);
+
+  function view(id?: string) {
+    select(id);
+    requestAnimationFrame(() => {
+      const heading = detail.current?.querySelector("h2");
+      heading?.focus({ preventScroll: true });
+      detail.current?.scrollIntoView?.({ block: "nearest" });
+    });
+  }
+
   return <>
     <div className={s.between}>
       <p className="c-2">Learner preview · Progress resets when you leave.</p>
@@ -26,47 +42,79 @@ export function Preview({ draft, reset }: { draft: GuidedDraft; reset: () => voi
     </div>
     <div className={s.columns}>
       <aside className={s.outline} aria-label="Preview path">
+        <div className={s.between}>
+          <h2 className="t-h3">Course progress</h2>
+          <span className="t-mono c-2">{completed} / {required.length} required</span>
+        </div>
+        <div className={s.track} role="progressbar" aria-label="Required steps"
+          style={{ gap: `min(2px, ${30 / required.length}%)` }}
+          aria-valuemin={0} aria-valuemax={required.length} aria-valuenow={completed}
+          aria-valuetext={`${completed} of ${required.length} required steps done`}>
+          {required.map((step) => <span key={step.id} data-done={done.has(step.id)} data-next={step === next} />)}
+        </div>
+        {draft.description && <p className="t-small c-2">{draft.description}</p>}
         {draft.modules.map((module, i) => <div key={i} className={s.group}>
-          <h2 className="t-h3">{module.title}</h2>
-          {module.steps.map((step) => {
-            const locked = blocker(step);
+          <h3 className="t-eyebrow c-2">{module.title}</h3>
+          {module.steps.map((step, index) => {
+            const past = done.has(step.id);
+            const state = past ? "Done" : blocker(step) ? "Locked" : step === next ? "Next" : "Available";
             return <button key={step.id} className={s.row} aria-current={step === current}
-              disabled={!!locked} onClick={() => select(step.id)}>
+              data-state={state} onClick={() => view(step.id)}>
+              <span className={s.number} aria-hidden="true">{past ? <Icon name="check" size={16} /> : index + 1}</span>
               <span>{step.title}
-                <span className={s.meta}>
-                  {locked ? `Locked · Finish ${locked.title}` : done.has(step.id) ? "Done" : step === next ? "Next" : "Available"}
-                  {!step.required && " · Optional"}
-                </span>
+                <span className={s.meta}>{state} · {kinds[step.kind]}{!step.required && " · Optional"}</span>
               </span>
             </button>;
           })}
         </div>)}
       </aside>
-      {current ? <section className={s.panel}>
-        <p className="t-eyebrow c-3">{kinds[current.kind]}</p>
-        <h2 className="t-h3">{current.title}</h2>
-        {current.body && <p className={s.reading}>{current.body}</p>}
-        {current.kind === "section" && <a className="link" href={sectionHref(current.sectionId)} target="_blank" rel="noreferrer">Play section ↗</a>}
-        {done.has(current.id) ? <p className={s.live}>Done</p> : <Attempt key={current.id} step={current} complete={() => {
-          setDone(new Set(done).add(current.id));
-          select(undefined);
-        }} />}
-      </section> : <section className={s.panel}><h2 className="t-h3">Course complete</h2><p>All required steps are done.</p></section>}
+      <section ref={detail} className={s.panel}>
+        {!next && <div role="status" className={s.live}>Course complete</div>}
+        {current ? <>
+          <p className="t-eyebrow c-3">{kinds[current.kind]} · {current.required ? "Required" : "Optional"}</p>
+          <h2 tabIndex={-1} className="t-h3">{current.title}</h2>
+          {locked ? <>
+            <p>Complete “{locked.title}” first.</p>
+            <Button variant="ink" iconEnd="arrowRight" onClick={() => view(locked.id)}>View prerequisite</Button>
+          </> : <>
+            {current.body && <p className={s.reading}>{current.body}</p>}
+            {current.kind === "section" && <a className="link" href={sectionHref(current.sectionId)} target="_blank" rel="noreferrer">Play section ↗</a>}
+            {done.has(current.id) ? <>
+              <p className={s.live}>Done</p>
+              {next && <Button iconEnd="arrowRight" onClick={() => view()}>Resume</Button>}
+            </> : <>
+              <Attempt key={current.id} step={current} checked={checks[current.id] ?? []}
+                onCheck={(items) => setChecks({ ...checks, [current.id]: items })}
+                complete={() => {
+                  setDone(new Set(done).add(current.id));
+                  view();
+                }} />
+              {!current.required && <Button variant="ghost" onClick={() => view()}>Skip optional step</Button>}
+            </>}
+          </>}
+        </> : <h2 tabIndex={-1} className="t-h3">Review any step in the outline.</h2>}
+      </section>
     </div>
   </>;
 }
 
-function Attempt({ step, complete }: { step: GuidedStep; complete: () => void }) {
+function Attempt({ step, checked, onCheck, complete }: {
+  step: GuidedStep;
+  checked: number[];
+  onCheck: (items: number[]) => void;
+  complete: () => void;
+}) {
   const [choices, setChoices] = useState<Record<number, number>>({});
   const [result, setResult] = useState("");
   const rule = step.rule;
   if (rule.method === "manual") return <Button variant="teal" onClick={complete}>Mark done</Button>;
   if (rule.method === "checklist") return <>
     {rule.items.map((item, i) => <label key={i} className={s.check}>
-      <input type="checkbox" checked={!!choices[i]} onChange={(e) => setChoices({ ...choices, [i]: Number(e.target.checked) })} />
+      <input type="checkbox" checked={checked.includes(i)}
+        onChange={(e) => onCheck(e.target.checked ? [...checked, i] : checked.filter((n) => n !== i))} />
       {item.label}{!item.required && " (optional)"}
     </label>)}
-    <Button variant="teal" disabled={rule.items.some((item, i) => item.required && !choices[i])} onClick={complete}>Confirm</Button>
+    <Button variant="teal" disabled={rule.items.some((item, i) => item.required && !checked.includes(i))} onClick={complete}>Confirm</Button>
   </>;
   return <>
     {rule.questions.map((q, i) => <div className={s.question} key={i}>

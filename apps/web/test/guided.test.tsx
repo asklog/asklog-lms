@@ -109,8 +109,14 @@ it("keeps draft edits after a stale save and requires a deliberate reload", asyn
 it("previews locks and quiz retries without making a learner call", async () => {
   render(<Editor initial={course} reload={vi.fn()} />);
   await click("Preview");
-  expect(button(/Locked/).hasAttribute("disabled")).toBe(true);
+  await click(/Locked/);
+  expect(screen.getByText("Complete “Prepare” first.")).toBeTruthy();
+  expect(screen.queryByText("Pick one")).toBeNull();
+  await click("View prerequisite");
   await click("Mark done");
+  expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("1");
+  await click(/Prepare.*Done/);
+  await click("Resume");
   await userEvent.click(screen.getByLabelText("No"));
   await click("Check answers");
   expect(screen.getByText(/Try yes/)).toBeTruthy();
@@ -118,7 +124,8 @@ it("previews locks and quiz retries without making a learner call", async () => 
   await click("Check answers");
   expect(screen.getByText("Course complete")).toBeTruthy();
   await click("Reset preview");
-  expect(button(/Locked/).hasAttribute("disabled")).toBe(true);
+  expect(button(/Locked/)).toBeTruthy();
+  expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("0");
   expect(call).not.toHaveBeenCalled();
 });
 
@@ -159,4 +166,26 @@ it("routes the Courses tab between catalogs and loads only the selected one", as
   expect(screen.queryByText("Video catalog")).toBeNull();
   await screen.findByText(/Your drafts/);
   expect(call).toHaveBeenCalledWith("guided-courses");
+});
+
+it("counts only required steps and keeps partial checklist ticks while exploring a preview", async () => {
+  const optional = { ...task, id: crypto.randomUUID(), title: "Extra", gate: "open", required: false };
+  const checklist: GuidedStep = {
+    ...task, kind: "checklist", rule: { method: "checklist", items: [{ label: "Prepared", required: true }] },
+  };
+  const draft = { ...course.draft, description: "Practice the workflow", modules: [{ title: "Plan", steps: [checklist, optional] }] };
+  render(<Editor initial={{ ...course, draft }} reload={vi.fn()} />);
+  await click("Preview");
+  expect(screen.getByText(draft.description)).toBeTruthy();
+  expect(screen.getByRole("progressbar").getAttribute("aria-valuemax")).toBe("1");
+  await userEvent.click(screen.getByLabelText("Prepared"));
+  await click(/Extra/);
+  await click("Skip optional step");
+  expect((screen.getByLabelText("Prepared") as HTMLInputElement).checked).toBe(true);
+  await click("Confirm");
+  expect(screen.getByText("Course complete")).toBeTruthy();
+  await click(/Extra/);
+  expect(screen.getByText("Course complete")).toBeTruthy();
+  expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("1");
+  expect(call).not.toHaveBeenCalled();
 });

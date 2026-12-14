@@ -154,3 +154,29 @@
   .actions button { padding-inline: 10px; font-size: 14px; }
   .choice .check { justify-content: center; }
 }
+
+.track {
+  display: flex;
+  border-radius: var(--r-sm);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.track > span { height: 8px; flex: 1; background: var(--line); }
+.track > [data-next="true"] { background: var(--amber); }
+.track > [data-done="true"] { background: var(--teal); }
+
+.number {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  font: 500 13px var(--font-mono);
+}
+
+.row[data-state="Locked"] { color: var(--text-2); }
+.row[data-state="Locked"] .number { border-style: dashed; }
+.row[data-state="Done"] .number { background: var(--teal); color: var(--on-teal); border-color: transparent; }
+.row[data-state="Next"] .number { border-color: var(--amber-ink); color: var(--amber-ink); }
