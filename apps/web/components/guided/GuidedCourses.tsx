@@ -6,6 +6,7 @@ import { slugify } from "@/components/admin/CourseList";
 import { Button } from "@/components/ui/Button";
 import { ErrorState, LoadingState } from "@/components/ui/States";
 import { adminCall, failureText } from "@/lib/admin";
+import { useSession } from "@/lib/auth";
 import { useLoad } from "@/lib/useLoad";
 import { Version, type Course, type List } from "./Version";
 import { Editor } from "./Editor";
@@ -19,6 +20,7 @@ export function GuidedCourses() {
 }
 
 function LoadCourse({ slug }: { slug: string }) {
+  const session = useSession();
   const course = useLoad(() => adminCall<Course>("guided-course", { slug }), [slug]);
   if (course.status === "loading") return <LoadingState label="Loading draft" />;
   if (course.status === "error") {
@@ -28,7 +30,8 @@ function LoadCourse({ slug }: { slug: string }) {
       </ErrorState>
     );
   }
-  return <Editor initial={course.data} reload={course.retry} />;
+  if (session.status !== "signed-in") return null;
+  return <Editor key={session.user.id} adminId={session.user.id} initial={course.data} reload={course.retry} />;
 }
 
 function Directory() {

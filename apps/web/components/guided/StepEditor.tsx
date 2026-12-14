@@ -123,7 +123,7 @@ function Quiz({ rule, change }: RuleProps<"quiz">) {
         <label className={s.field}>Prompt
           <textarea rows={2} maxLength={1000} value={q.prompt} onChange={(e) => edit((v) => { v.prompt = e.target.value; })} />
         </label>
-        <p className="t-small c-2">Select the correct answer.</p>
+        <p className="t-small c-2">Select the correct answer. To remove it, select another answer first.</p>
         {q.choices.map((choice, j) => <div key={j} className={s.choice}>
           <label className={s.check}>
             <input type="radio" name={`correct-${i}`} checked={q.answer === j} aria-label={`Correct answer ${j + 1}`}
@@ -133,10 +133,9 @@ function Quiz({ rule, change }: RuleProps<"quiz">) {
             <span className="sr-only">Answer {j + 1}</span>
             <input maxLength={200} value={choice} placeholder={`Answer ${j + 1}`} onChange={(e) => edit((v) => { v.choices[j] = e.target.value; })} />
           </label>
-          <Remove label={`answer ${j + 1}`} disabled={q.choices.length <= 2} onClick={() => edit((v) => {
+          <Remove label={`answer ${j + 1}`} disabled={q.choices.length <= 2 || q.answer === j} onClick={() => edit((v) => {
             v.choices.splice(j, 1);
-            if (v.answer === j) v.answer = 0;
-            else if (v.answer > j) v.answer--;
+            if (v.answer > j) v.answer--;
           })} />
         </div>)}
         <Button disabled={q.choices.length === 10} onClick={() => edit((v) => v.choices.push(""))}>+ Add answer</Button>
