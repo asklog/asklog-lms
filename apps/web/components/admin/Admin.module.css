@@ -2,6 +2,7 @@
 
 .page {
   padding-block: 32px 64px;
+  overflow-wrap: anywhere;
 }
 
 .head {

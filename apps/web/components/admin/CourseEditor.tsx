@@ -74,9 +74,10 @@ export function toDraft(course: AdminCourse): DraftModule[] {
 }
 
 /** The outline in the shape `admin/course-outline` takes. */
-export function toOutline(courseId: string, modules: DraftModule[]): AdminCourseOutlineInput {
+export function toOutline(course: AdminCourse, modules: DraftModule[]): AdminCourseOutlineInput {
   return {
-    courseId,
+    courseId: course.course.id,
+    outlineVersion: course.outlineVersion,
     modules: modules.map((module) => ({
       ...(module.id && { id: module.id }),
       title: module.title.trim() || "Untitled module",
@@ -122,9 +123,14 @@ function Editor({ initial }: { initial: AdminCourse }) {
   const [course, setCourse] = useState(initial);
   const [form, setForm] = useState(() => detailsOf(initial));
   const savedDetails = detailsOf(course);
-  const detailsChanged = (Object.keys(form) as (keyof typeof form)[]).some((k) => form[k] !== savedDetails[k]);
+  const fields = Object.keys(form) as (keyof DetailsForm)[];
+  const edited = fields.filter((key) => form[key] !== savedDetails[key]);
+  const detailsChanged = edited.length > 0;
+  const [conflicts, setConflicts] = useState<(keyof DetailsForm)[]>([]);
   const [modules, setModules] = useState<DraftModule[]>(() => toDraft(course));
-  const [dirty, setDirty] = useState(false);
+  const [editingVersion, setEditingVersion] = useState<string | null>(null);
+  const dirty = editingVersion !== null;
+  const stale = dirty && editingVersion !== course.outlineVersion;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -133,23 +139,32 @@ function Editor({ initial }: { initial: AdminCourse }) {
 
   function change(next: DraftModule[]) {
     setModules(next);
-    setDirty(true);
+    setEditingVersion(editingVersion ?? course.outlineVersion);
     setNotice(null);
     const selected = next.findIndex((m) => m.key === modules[target]?.key);
     setTarget(selected >= 0 ? selected : Math.max(0, Math.min(target, next.length - 1)));
   }
 
-  async function run(work: () => Promise<AdminCourse>, done: string, keepOutline = false) {
+  // Saving one part must not turn stale values in the other into local edits.
+  function reconcile(saved: AdminCourse, action: "details" | "outline" | "publication") {
+    setCourse(saved);
+    if (!dirty || action === "outline") {
+      setModules(toDraft(saved));
+      setEditingVersion(null);
+    }
+    const next = detailsOf(saved);
+    const keep = action === "details" ? [] : edited.filter((key) => form[key] !== next[key]);
+    setConflicts(keep.filter((key) => conflicts.includes(key) || savedDetails[key] !== next[key]));
+    for (const key of keep) next[key] = form[key];
+    setForm(next);
+  }
+
+  async function run(action: "outline" | "publication", work: () => Promise<AdminCourse>, done: string) {
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      const saved = await work();
-      setCourse(saved);
-      if (!keepOutline) {
-        setModules(toDraft(saved));
-        setDirty(false);
-      }
+      reconcile(await work(), action);
       setNotice(done);
     } catch (e) {
       setError(failureText(e));
@@ -159,12 +174,12 @@ function Editor({ initial }: { initial: AdminCourse }) {
   }
 
   const save = () =>
-    run(() => adminCall<AdminCourse>("course-outline", toOutline(course.course.id, modules)), "Outline saved.");
+    run("outline", () => adminCall<AdminCourse>("course-outline", toOutline(course, modules)), "Outline saved.");
   const publish = (on: boolean) =>
     run(
+      "publication",
       () => adminCall<AdminCourse>("course-publish", { courseId: course.course.id, published: on }),
       on ? "Published. Learners can find it now." : "Back to draft. Learners no longer see it.",
-      dirty,
     );
 
   function add(lesson: Omit<DraftLesson, "key">) {
@@ -233,12 +248,21 @@ function Editor({ initial }: { initial: AdminCourse }) {
               >
                 Add module
               </Button>
-              <Button size="sm" variant="ink" onClick={save} disabled={busy || !dirty}>
+              <Button size="sm" variant="ink" onClick={save} disabled={busy || !dirty || stale}>
                 Save outline
               </Button>
             </div>
           </div>
           {dirty && <p className={styles.meta}>Unsaved changes.</p>}
+          {stale && (
+            <p role="alert" className={styles.error}>
+              The outline changed elsewhere. Your edits are still here.{" "}
+              <a className="link" href={`/admin/course?id=${course.course.id}`} target="_blank" rel="noreferrer">
+                Open the saved course in a new tab
+              </a>{" "}
+              to compare and reapply your edits.
+            </p>
+          )}
           <div style={{ marginTop: 16 }}>
             {modules.length === 0 && <p className="c-2">No lessons yet. Choose a section or video under Add lessons.</p>}
             {modules.map((module, m) => (
@@ -280,12 +304,14 @@ function Editor({ initial }: { initial: AdminCourse }) {
           course={course}
           form={form}
           changed={detailsChanged}
-          onChange={setForm}
-          onBusy={setBusy}
-          onSaved={(saved) => {
-            setCourse(saved);
-            setForm(detailsOf(saved));
+          conflicts={conflicts}
+          onKeep={(field) => setConflicts(conflicts.filter((key) => key !== field))}
+          onChange={(next) => {
+            setForm(next);
+            setConflicts(conflicts.filter((key) => next[key] !== savedDetails[key]));
           }}
+          onBusy={setBusy}
+          onSaved={(saved) => reconcile(saved, "details")}
         />
         {!published && <DeleteDraft courseId={course.course.id} onBusy={setBusy} />}
       </fieldset>
@@ -581,10 +607,12 @@ function detailsOf({ course: c }: AdminCourse) {
 
 type DetailsForm = ReturnType<typeof detailsOf>;
 
-function Details({ course, form, changed, onChange, onSaved, onBusy }: {
+function Details({ course, form, changed, conflicts, onKeep, onChange, onSaved, onBusy }: {
   course: AdminCourse;
   form: DetailsForm;
   changed: boolean;
+  conflicts: (keyof DetailsForm)[];
+  onKeep: (key: keyof DetailsForm) => void;
   onChange: (form: DetailsForm) => void;
   onSaved: (course: AdminCourse) => void;
   onBusy: (busy: boolean) => void;
@@ -603,7 +631,11 @@ function Details({ course, form, changed, onChange, onSaved, onBusy }: {
 
   async function save(e: FormEvent) {
     e.preventDefault();
-    const change: AdminCourseUpdateInput = { courseId: c.id };
+    if (conflicts.length) return;
+    const change: AdminCourseUpdateInput = {
+      courseId: c.id,
+      expected: { ...initial, level: c.level, coverUrl: c.coverUrl },
+    };
     if (form.title !== initial.title) change.title = form.title;
     if (form.slug !== initial.slug) change.slug = form.slug;
     if (form.goal !== initial.goal) change.goal = form.goal;
@@ -680,8 +712,17 @@ function Details({ course, form, changed, onChange, onSaved, onBusy }: {
           {notice}
         </p>
       )}
+      {conflicts.map((key) => (
+        <div key={key} className={styles.actions}>
+          <p className={styles.error} role="alert">
+            The saved {key === "coverUrl" ? "cover image" : key === "slug" ? "address" : key} changed to {initial[key] ? `“${initial[key]}”` : "blank"}.
+          </p>
+          <Button size="sm" onClick={() => onChange({ ...form, [key]: initial[key] })}>Use saved value</Button>
+          <Button size="sm" onClick={() => onKeep(key)}>Keep my edit</Button>
+        </div>
+      ))}
       <div className={styles.actions}>
-        <Button type="submit" variant="ink" disabled={!changed}>
+        <Button type="submit" variant="ink" disabled={!changed || conflicts.length > 0}>
           Save details
         </Button>
       </div>

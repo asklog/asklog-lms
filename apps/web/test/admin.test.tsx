@@ -1,5 +1,5 @@
 import type { AdminCourse, AdminTopic } from "@asklog-lms/contracts";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AdminGate } from "@/components/admin/AdminGate";
@@ -11,15 +11,22 @@ import { VideoReview } from "@/components/admin/VideoReview";
 import type { Session, SessionUser } from "@/lib/auth";
 import { AdminError, adminCall } from "@/lib/admin";
 
+vi.mock("@/lib/site", async (original) => ({
+  ...(await original<typeof import("@/lib/site")>()),
+  SAMPLE_DATA: false,
+}));
+
 vi.mock("@/lib/admin", async (original) => ({
   ...(await original<typeof import("@/lib/admin")>()),
   adminCall: vi.fn(),
 }));
 
 let session: Session;
+const refetch = vi.fn(async () => {});
 vi.mock("@/lib/auth", async (original) => ({
   ...(await original<typeof import("@/lib/auth")>()),
   useSession: () => session,
+  authClient: { useSession: () => ({ refetch }) },
 }));
 
 const call = vi.mocked(adminCall);
@@ -96,12 +103,18 @@ describe("AdminGate", () => {
     expect(screen.queryByText("secret admin")).toBeNull();
   });
 
-  it("asks for sign-in when the session expires before the admin check", async () => {
+  it("refreshes a stale session before offering sign-in with the full return address", async () => {
+    window.history.replaceState(null, "", "/admin/course?id=abc");
     call.mockRejectedValue(new AdminError("UNAUTHENTICATED", "Sign in to do this."));
-    render(<AdminGate>secret admin</AdminGate>);
-    expect(await screen.findByRole("heading", { name: "Sign in to open the admin" })).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Sign in" }).getAttribute("href")).toMatch(/^\/sign-in\?next=/);
+    const view = render(<AdminGate>secret admin</AdminGate>);
+    await waitFor(() => expect(refetch).toHaveBeenCalledOnce());
+    expect(screen.queryByRole("link", { name: "Sign in" })).toBeNull();
     expect(screen.queryByText("secret admin")).toBeNull();
+    session = { status: "signed-out" };
+    view.rerender(<AdminGate>secret admin</AdminGate>);
+    expect(screen.getByRole("link", { name: "Sign in" }).getAttribute("href")).toBe(
+      "/sign-in?next=%2Fadmin%2Fcourse%3Fid%3Dabc",
+    );
   });
 
   it("rechecks access and clears the page when a later call is refused", async () => {
@@ -218,8 +231,38 @@ describe("VideoReview", () => {
   });
 });
 
+describe("retrying a page after a decision", () => {
+  it.each(["topics", "videos"] as const)("recounts %s and blocks overlapping requests", async (list) => {
+    const topics = list === "topics";
+    const first = topics ? topic : {
+      id: "stream", title: "Stream", courses: [], availability: "available", flaggedAt: "2026-12-01T00:00:00.000Z",
+      flagResolvedAt: null, durationSeconds: null, playbackConfirmedAt: null,
+    };
+    let finish!: (value: unknown) => void;
+    const pending = new Promise((resolve) => { finish = resolve; });
+    call.mockResolvedValueOnce({ [list]: [first], page: { hasMore: true }, flaggedCount: 2 })
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockReturnValueOnce(pending)
+      .mockResolvedValueOnce({
+        [list]: [{ ...first, id: "last", name: "Last topic", title: "Last video" }],
+        page: { hasMore: false }, flaggedCount: 1,
+      });
+    render(topics ? <TopicReview /> : <VideoReview />);
+    await userEvent.click(await screen.findByRole("button", { name: "Show more " + list }));
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    if (!topics) await userEvent.type(screen.getByLabelText("How it was resolved"), "Done");
+    await userEvent.click(screen.getByRole("button", { name: topics ? "Approve" : "Resolve" }));
+    expect(retry.hasAttribute("disabled")).toBe(true);
+    await act(async () => finish({ ...first, status: "approved", flagResolvedAt: "2026-12-02T00:00:00.000Z" }));
+    await userEvent.click(retry);
+    expect(call).toHaveBeenLastCalledWith(list, expect.objectContaining({ offset: 0 }));
+    await screen.findByText(topics ? "Last topic" : "Last video");
+  });
+});
+
 describe("the course outline", () => {
   const course: AdminCourse = {
+    outlineVersion: "a".repeat(64),
     course: {
       id: "44444444-4444-4444-8444-444444444444",
       slug: "pg",
@@ -271,8 +314,9 @@ describe("the course outline", () => {
   };
 
   it("round-trips a saved outline, keeping ids and pointing each lesson at its section or video", () => {
-    expect(toOutline(course.course.id, toDraft(course))).toEqual({
+    expect(toOutline(course, toDraft(course))).toEqual({
       courseId: course.course.id,
+      outlineVersion: course.outlineVersion,
       modules: [
         {
           id: "55555555-5555-4555-8555-555555555555",
@@ -289,6 +333,71 @@ describe("the course outline", () => {
         },
       ],
     });
+  });
+
+  function openEditor(saved: AdminCourse, initial = course) {
+    window.history.replaceState(null, "", `/admin/course?id=${course.course.id}`);
+    call.mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce({ sections: [], videos: [], page: { hasMore: false } })
+      .mockResolvedValueOnce(saved);
+    render(<CourseEditor />);
+  }
+
+  it.each([false, true])("reconciles a newer outline after saving details (dirty: %s)", async (dirty) => {
+    const saved = {
+      ...course, course: { ...course.course, goal: "Goal" }, outlineVersion: "b".repeat(64),
+      modules: [...course.modules, { id: "new", title: "Added remotely", lessons: [] }],
+    };
+    openEditor(saved);
+    await screen.findByDisplayValue("Start");
+    if (dirty) await userEvent.click(screen.getByRole("button", { name: "Add module" }));
+    await userEvent.type(screen.getByLabelText("Goal"), "Goal");
+    await userEvent.click(screen.getByRole("button", { name: "Save details" }));
+    await screen.findByText("Details saved.");
+    const save = screen.getByRole("button", { name: "Save outline" });
+    if (dirty) {
+      expect(screen.getByDisplayValue("Module 2")).toBeTruthy();
+      expect(screen.getByRole("alert").textContent).toContain("outline changed elsewhere");
+      expect(save.hasAttribute("disabled")).toBe(true);
+    } else {
+      expect(screen.getByDisplayValue("Added remotely")).toBeTruthy();
+      await userEvent.type(screen.getByLabelText("Module 1 title"), " here");
+      call.mockResolvedValueOnce(saved);
+      await userEvent.click(save);
+      expect(call).toHaveBeenLastCalledWith("course-outline", expect.objectContaining({
+        outlineVersion: saved.outlineVersion,
+        modules: expect.arrayContaining([saved.modules[1]]),
+      }));
+    }
+  });
+
+  it.each(["outline", "publication"])("merges untouched details on %s but keeps local edits", async (action) => {
+    const saved = { ...course, course: { ...course.course, title: "New title" } };
+    const initial = action === "outline" ? course : { ...course, course: { ...course.course, status: "published" as const } };
+    openEditor(saved, initial);
+    await userEvent.type(await screen.findByLabelText("Goal"), "My goal");
+    if (action === "outline") await userEvent.type(screen.getByLabelText("Module 1 title"), " here");
+    await userEvent.click(screen.getByRole("button", { name: action === "outline" ? "Save outline" : "Back to draft" }));
+    await screen.findByDisplayValue("New title");
+    expect(screen.getByDisplayValue("My goal")).toBeTruthy();
+    call.mockResolvedValueOnce(saved);
+    await userEvent.click(screen.getByRole("button", { name: "Save details" }));
+    expect(call).toHaveBeenLastCalledWith("course-update", {
+      courseId: course.course.id, goal: "My goal", expected: expect.objectContaining({ title: "New title" }),
+    });
+  });
+
+  it("requires a choice when the same field changed locally and in another tab", async () => {
+    openEditor({ ...course, course: { ...course.course, goal: "Remote" } });
+    await userEvent.type(await screen.findByLabelText("Goal"), "Local");
+    await userEvent.type(screen.getByLabelText("Module 1 title"), " here");
+    await userEvent.click(screen.getByRole("button", { name: "Save outline" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Remote");
+    expect(screen.getByDisplayValue("Local")).toBeTruthy();
+    const save = screen.getByRole("button", { name: "Save details" });
+    expect(save.hasAttribute("disabled")).toBe(true);
+    await userEvent.click(screen.getByRole("button", { name: "Keep my edit" }));
+    expect(save.hasAttribute("disabled")).toBe(false);
   });
 
   it("keeps unsaved outline edits when returning to draft", async () => {

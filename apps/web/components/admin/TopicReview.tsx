@@ -14,6 +14,7 @@ import { EmptyState, ErrorState, LoadingState } from "@/components/ui/States";
 import { adminCall, failureText } from "@/lib/admin";
 import { useLoad } from "@/lib/useLoad";
 import styles from "./Admin.module.css";
+import { useReviewDecisions, type DecisionState } from "./useReviewDecisions";
 
 const FILTERS: { value: ReviewStatus | undefined; label: string }[] = [
   { value: "proposed", label: "To review" },
@@ -52,6 +53,7 @@ function TopicList({ filter }: { filter: ReviewStatus | undefined }) {
     [filter, page],
   );
   const [topics, setTopics] = useState<AdminTopic[]>([]);
+  const decisions = useReviewDecisions(loaded.status === "loading");
   const answer = loaded.status === "ready" ? loaded.data : undefined;
   useEffect(() => {
     if (!answer) return;
@@ -69,7 +71,7 @@ function TopicList({ filter }: { filter: ReviewStatus | undefined }) {
     <>
       {loaded.status === "loading" && topics.length === 0 && <LoadingState label="Loading topics" />}
       {loaded.status === "error" && (
-        <ErrorState title="The topics could not load" actions={<Button onClick={loaded.retry}>Try again</Button>}>
+        <ErrorState title="The topics could not load" actions={<Button onClick={more} disabled={!decisions.canPage}>Try again</Button>}>
           {failureText(loaded.error)}
         </ErrorState>
       )}
@@ -81,21 +83,23 @@ function TopicList({ filter }: { filter: ReviewStatus | undefined }) {
       {topics.length > 0 && (
         <div className={styles.list}>
           {topics.map((topic) => (
-            <TopicCard key={topic.id} topic={topic} onChange={replace} />
+            <TopicCard key={topic.id} topic={topic} onChange={replace} {...decisions.card(topic.id)} />
           ))}
         </div>
       )}
       {loaded.status === "ready" && loaded.data.page.hasMore && (
         <div className={styles.toolbar} style={{ marginTop: 20 }}>
-          <Button onClick={more}>Show more topics</Button>
+          <Button onClick={more} disabled={!decisions.canPage}>Show more topics</Button>
         </div>
       )}
     </>
   );
 }
 
-function TopicCard({ topic, onChange }: { topic: AdminTopic; onChange: (topic: AdminTopic) => void }) {
-  const [busy, setBusy] = useState(false);
+function TopicCard({ topic, onChange, busy, setBusy }: DecisionState & {
+  topic: AdminTopic;
+  onChange: (topic: AdminTopic) => void;
+}) {
   const [error, setError] = useState<string | null>(null);
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState(topic.name);

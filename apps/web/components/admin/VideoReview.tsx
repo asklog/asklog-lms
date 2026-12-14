@@ -17,6 +17,7 @@ import { EmptyState, ErrorState, LoadingState } from "@/components/ui/States";
 import { adminCall, failureText } from "@/lib/admin";
 import { useLoad } from "@/lib/useLoad";
 import styles from "./Admin.module.css";
+import { useReviewDecisions, type DecisionState } from "./useReviewDecisions";
 import { Status } from "./TopicReview";
 
 const LABELS: Record<AdminVideoFilter, string> = {
@@ -61,6 +62,7 @@ function VideoList({ filter }: { filter: AdminVideoFilter }) {
   );
   const [videos, setVideos] = useState<AdminVideo[]>([]);
   const [flaggedCount, setFlaggedCount] = useState(0);
+  const decisions = useReviewDecisions(loaded.status === "loading");
   const answer = loaded.status === "ready" ? loaded.data : undefined;
   useEffect(() => {
     if (!answer) return;
@@ -94,7 +96,7 @@ function VideoList({ filter }: { filter: AdminVideoFilter }) {
       </div>
       {loaded.status === "loading" && videos.length === 0 && <LoadingState label="Loading videos" />}
       {loaded.status === "error" && (
-        <ErrorState title="The videos could not load" actions={<Button onClick={loaded.retry}>Try again</Button>}>
+        <ErrorState title="The videos could not load" actions={<Button onClick={more} disabled={!decisions.canPage}>Try again</Button>}>
           {failureText(loaded.error)}
         </ErrorState>
       )}
@@ -102,13 +104,13 @@ function VideoList({ filter }: { filter: AdminVideoFilter }) {
       {videos.length > 0 && (
         <ul className={styles.list} aria-label={LABELS[filter]}>
           {videos.map((video) => (
-            <VideoCard key={video.id} video={video} onChange={replace} />
+            <VideoCard key={video.id} video={video} onChange={replace} {...decisions.card(video.id)} />
           ))}
         </ul>
       )}
       {loaded.status === "ready" && loaded.data.page.hasMore && (
         <div className={styles.toolbar} style={{ marginTop: 20 }}>
-          <Button onClick={more}>Show more videos</Button>
+          <Button onClick={more} disabled={!decisions.canPage}>Show more videos</Button>
         </div>
       )}
     </>
@@ -123,8 +125,10 @@ const REASONS: Record<string, string> = {
   other_channel: "From another channel",
 };
 
-function VideoCard({ video, onChange }: { video: AdminVideo; onChange: (video: AdminVideo) => void }) {
-  const [busy, setBusy] = useState(false);
+function VideoCard({ video, onChange, busy, setBusy }: DecisionState & {
+  video: AdminVideo;
+  onChange: (video: AdminVideo) => void;
+}) {
   const [error, setError] = useState<string | null>(null);
   const [resolution, setResolution] = useState("");
   const flagOpen = matches(video, "flagged");
