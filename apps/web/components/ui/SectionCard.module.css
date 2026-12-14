@@ -2,7 +2,7 @@
   display: grid;
   grid-template-columns: 240px minmax(0, 1fr);
   gap: 22px;
-  padding: 20px 20px 20px;
+  padding: 20px;
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
   background: var(--surface);
@@ -10,6 +10,10 @@
 
 .thumbLink {
   align-self: start;
+}
+
+.miniTrack {
+  display: none;
 }
 
 .body {
@@ -33,10 +37,20 @@
   gap: 4px 14px;
   font-size: 14px;
   line-height: 20px;
+  color: var(--text-2);
 }
 
-.stream {
-  color: var(--text-2);
+.narrow {
+  display: none;
+}
+
+.quote {
+  margin-top: 2px;
+}
+
+.ribbon {
+  width: 100%;
+  margin-top: 6px;
 }
 
 .actions {
@@ -48,8 +62,14 @@
   margin-top: 10px;
 }
 
+.play {
+  padding: 0 14px;
+  font-size: 15px;
+}
+
 .range {
   font-size: 12px;
+  font-weight: 400;
   color: var(--text-3);
 }
 
@@ -68,19 +88,57 @@
 @media (max-width: 720px) {
   .card {
     grid-template-columns: 1fr;
-    gap: 14px;
-    padding: 14px;
+    gap: 0;
+    padding: 0;
+    overflow: hidden;
+  }
+
+  .thumb {
+    border-radius: 0;
+  }
+
+  /* The section's place in its stream, along the thumbnail's bottom edge. */
+  .miniTrack {
+    position: absolute;
+    inset: auto 0 0;
+    display: block;
+    height: 6px;
+    background: rgb(255 255 255 / 18%);
+  }
+
+  .miniTrack > span {
+    position: absolute;
+    top: -2px;
+    bottom: 0;
+    background: var(--amber);
+  }
+
+  .body {
+    padding: 16px 14px 14px;
+  }
+
+  .wide,
+  .ribbon,
+  .range,
+  .topics,
+  .whole {
+    display: none;
+  }
+
+  .narrow {
+    display: flex;
+  }
+
+  .quote :global(.t-mono) {
+    display: none;
   }
 
   .actions {
-    gap: 10px 12px;
+    margin-top: 8px;
   }
 
   .play {
     width: 100%;
-  }
-
-  .whole {
-    margin-left: 0;
+    height: 48px;
   }
 }

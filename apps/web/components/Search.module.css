@@ -1,0 +1,370 @@
+.page {
+  padding-block: 32px 96px;
+}
+
+.phoneBar {
+  display: none;
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  gap: 40px;
+  align-items: start;
+}
+
+.main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.wide {
+  display: inline;
+}
+
+/* ---- Summary, sort and filters ---- */
+
+.top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 44px;
+}
+
+.summary {
+  font-size: 16px;
+  color: var(--text-2);
+}
+
+.summary b {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.sortSelect {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.sortSelect select {
+  appearance: none;
+  field-sizing: content;
+  height: 44px;
+  padding: 0 36px 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  font-size: 15px;
+  cursor: pointer;
+}
+
+.sortSelect svg {
+  position: absolute;
+  right: 12px;
+  pointer-events: none;
+}
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 20px 0 20px;
+}
+
+.filterLabel {
+  margin-right: 2px;
+  color: var(--text-2);
+}
+
+.levels {
+  display: flex;
+  gap: 8px;
+}
+
+.divider {
+  width: 1px;
+  height: 24px;
+  margin-inline: 8px;
+  background: var(--line);
+}
+
+.phoneFilters {
+  display: none;
+}
+
+/* ---- Results ---- */
+
+.results {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.more {
+  display: flex;
+  justify-content: center;
+  margin-top: 20px;
+}
+
+.suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.phoneTopic {
+  display: none;
+}
+
+/* ---- Sidebar ---- */
+
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 22px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+}
+
+.eyebrow {
+  color: var(--text-2);
+  font-weight: 400;
+}
+
+.topicName {
+  margin-top: 4px;
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 24px;
+  line-height: 30px;
+}
+
+.stats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  margin: 8px 0 6px;
+}
+
+.stats div {
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 2px;
+}
+
+.stats dt {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.stats dd {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-weight: 600;
+  font-size: 18px;
+  line-height: 24px;
+}
+
+.course {
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+  transition: border-color 120ms ease;
+}
+
+.course:hover {
+  border-color: var(--line-strong);
+}
+
+.courseCover {
+  border-radius: 0;
+}
+
+.courseBody {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 18px 20px 20px;
+}
+
+.courseTitle {
+  font-weight: 600;
+  font-size: 16px;
+  line-height: 24px;
+}
+
+.courseBody :global(.t-mono) {
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.relatedTitle {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.related {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 6px;
+}
+
+.related :global(a) {
+  height: 30px;
+  font-size: 13.5px;
+}
+
+.footnote {
+  padding-inline: 4px;
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+@media (max-width: 1100px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sidebar {
+    display: none;
+  }
+}
+
+/* ---- Phone (390) ---- */
+
+@media (max-width: 720px) {
+  .page {
+    padding-top: 0;
+  }
+
+  .phoneBar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 12px var(--gutter) 12px 8px;
+  }
+
+  .back {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 44px;
+    flex-shrink: 0;
+  }
+
+  .phoneField {
+    flex: 1;
+  }
+
+  .phoneField:global(form) {
+    height: 48px;
+    border: 2px solid var(--ink);
+    background: var(--surface);
+  }
+
+  /* The leading search icon only; the clear button keeps its own. */
+  .phoneField > :global(svg) {
+    display: none;
+  }
+
+  .main {
+    gap: 0;
+  }
+
+  .top {
+    order: 1;
+    min-height: 0;
+    margin: 16px 0 12px;
+  }
+
+  .top .sort,
+  .wide,
+  .filters {
+    display: none;
+  }
+
+  .summary {
+    font-size: 14px;
+  }
+
+  .phoneFilters {
+    order: 0;
+    display: flex;
+    gap: 8px;
+    margin-inline: calc(-1 * var(--gutter));
+    padding-inline: var(--gutter);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .phoneFilters > * {
+    flex-shrink: 0;
+  }
+
+  .phoneFilters :global(select) {
+    padding-right: 12px;
+  }
+
+  .phoneFilters :global(svg) {
+    display: none;
+  }
+
+  .sortChip::before {
+    background: var(--ink);
+    border-color: var(--ink);
+  }
+
+  .sortChip :global(select) {
+    color: var(--on-ink);
+    font-weight: 600;
+  }
+
+  .main > :not(.top):not(.phoneFilters) {
+    order: 2;
+  }
+
+  .phoneTopic {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 12px;
+    padding: 12px 14px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-lg);
+    background: var(--surface);
+  }
+
+  .phoneTopic > span {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .phoneTopicName {
+    font-weight: 600;
+  }
+
+  .chevronRight {
+    transform: rotate(-90deg);
+  }
+}

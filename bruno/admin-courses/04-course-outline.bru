@@ -1,0 +1,31 @@
+meta {
+  name: course outline
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{baseUrl}}/admin/course-outline
+  body: json
+  auth: none
+}
+
+headers {
+  Cookie: {{adminCookie}}
+}
+
+body:json {
+  { "courseId": "{{courseId}}", "modules": [{ "title": "Start", "lessons": [{ "kind": "section", "sectionId": "{{sectionId}}" }] }] }
+}
+
+tests {
+  // Without an admin's session cookie in the environment, every admin function asks for sign-in.
+  test("saves the outline in order", function () {
+    expect(res.status).to.equal(200);
+    if (res.body.status === "error") {
+      expect(res.body.errorCode).to.equal("UNAUTHENTICATED");
+      return;
+    }
+    expect(res.body.output.modules[0].title).to.equal("Start");
+  });
+}

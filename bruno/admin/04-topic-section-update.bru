@@ -1,0 +1,31 @@
+meta {
+  name: topic section update
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{baseUrl}}/admin/topic-section-update
+  body: json
+  auth: none
+}
+
+headers {
+  Cookie: {{adminCookie}}
+}
+
+body:json {
+  { "topicId": "{{topicId}}", "sectionId": "{{sectionId}}", "status": "approved" }
+}
+
+tests {
+  // Without an admin's session cookie in the environment, every admin function asks for sign-in.
+  test("approves the section's tag", function () {
+    expect(res.status).to.equal(200);
+    if (res.body.status === "error") {
+      expect(res.body.errorCode).to.equal("UNAUTHENTICATED");
+      return;
+    }
+    expect(res.body.output.status).to.equal("approved");
+  });
+}

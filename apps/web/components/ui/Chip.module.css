@@ -79,6 +79,8 @@
 .select {
   position: relative;
   appearance: none;
+  /* As wide as the chosen option, where the browser can. */
+  field-sizing: content;
   height: 44px;
   padding: 0 32px 0 12px;
   border: 0;

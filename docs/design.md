@@ -50,6 +50,8 @@ Same names in both themes. Every screen is designed in both themes.
 | `--ink` | `#16181B` | `#ECEDE9` | Commit buttons (start, sign in) |
 | `--on-ink` | `#F6F5F1` | `#0F1113` | Text on ink |
 | `--thumb` | `#1A1E22` | `#0A0C0E` | Ground behind a thumbnail while it loads |
+| `--mark-tile` | `#16181B` | `#F6F5F1` | Logo tile: ink on light grounds, paper on dark |
+| `--mark-track` | `#2A2F34` | `#E2DFD7` | Logo progress track on its tile |
 
 ### Contrast
 
@@ -158,6 +160,10 @@ A course lesson can be a whole YouTube video instead of a stream section ([visio
 - **No AI answer box in v1.** Results are sections only.
 - **Playback** is the YouTube embed with start and end; when a section ends, the player offers the next lesson or to keep watching the stream. Course videos play whole (see above).
 - **Unavailable videos** show as unavailable lessons with the reason, and do not count against progress.
+- **Progress writes** (`progress/position`, `progress/mark`) keep to a simple contract, with the request shapes unchanged:
+  - **The place to resume is best effort, last write wins.** A place a few seconds off, or the lesson before when two tabs play at once, is harmless: the learner lands near where they were. The web sends a learner's writes one at a time, in order (`apps/web/lib/progressWriter.ts`), and a waiting place is replaced by a newer one in the same lesson. There is no server-side ordering of writes.
+  - **Done is set, not toggled.** `progress/mark` sets a lesson done or not done to the state asked for; asking twice is the same as once. It answers the stored state, and the web always shows that answer. The player goes on to the next lesson only when the answer is the state it asked for.
+  - **Writes belong to a session.** When the learner signs out (or another learner signs in), the writes still waiting are dropped. If sign-out fails, the learner is still signed in and their writes go on.
 
 ## Assumptions to confirm
 

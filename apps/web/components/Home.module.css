@@ -1,0 +1,536 @@
+.home {
+  padding-block: 56px 96px;
+}
+
+.wide {
+  display: inline;
+}
+
+.narrow {
+  display: none;
+}
+
+/* ---- Hero ---- */
+
+.hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 32px;
+  align-items: start;
+}
+
+.heroMain {
+  min-width: 0;
+}
+
+.hero h1 {
+  font-size: 52px;
+  line-height: 55px;
+}
+
+.search {
+  margin-top: 24px;
+}
+
+.popular {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-top: 15px;
+}
+
+.popularLabel {
+  flex-shrink: 0;
+  line-height: 32px;
+  color: var(--text-2);
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.stats {
+  margin-top: 24px;
+  font-weight: 400;
+  line-height: 20px;
+  color: var(--text-2);
+}
+
+.stats b {
+  font-weight: 700;
+  color: var(--text);
+}
+
+/* ---- Cards ---- */
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+}
+
+.eyebrow {
+  color: var(--teal);
+}
+
+.continueThumb {
+  margin-top: 6px;
+}
+
+.continueTitle {
+  margin-top: 8px;
+}
+
+.continueTitle a:hover,
+.momentTitle:hover,
+.recentLink:hover .recentTitle,
+.categoryLink:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.continueProgress {
+  margin-top: 12px;
+}
+
+.upNext {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 12px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
+.nextTitle {
+  font-weight: 600;
+}
+
+.resume {
+  margin-top: 12px;
+}
+
+.firstTitle {
+  margin-top: 6px;
+  font-size: 22px;
+  line-height: 30px;
+}
+
+.firstCourse {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  margin-top: 8px;
+  padding: 12px;
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+}
+
+.firstCourse > span:last-child {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.firstThumb {
+  width: 120px;
+}
+
+.firstCourseTitle {
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.firstCourse .t-mono,
+.firstCourse :global(.t-mono) {
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.allCourses {
+  align-self: flex-start;
+  margin-top: 8px;
+  font-weight: 600;
+}
+
+.skeletonThumb {
+  aspect-ratio: 16 / 9;
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+}
+
+.failed {
+  margin-top: 48px;
+  color: var(--text-2);
+}
+
+.failed button {
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--text);
+}
+
+/* ---- Blocks ---- */
+
+.block {
+  margin-top: 80px;
+}
+
+.courses {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.courses > li {
+  display: flex;
+}
+
+.courses > li > * {
+  flex: 1;
+}
+
+/* ---- Just indexed ---- */
+
+.latest {
+  gap: 0;
+  padding: 24px;
+}
+
+.latestHead {
+  display: grid;
+  grid-template-columns: 320px minmax(0, 1fr);
+  gap: 24px;
+  align-items: center;
+  margin-bottom: 24px;
+}
+
+.latestTitle {
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 22px;
+  line-height: 28px;
+}
+
+.latestHighlights {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 10px;
+  padding-left: 18px;
+  font-size: 15px;
+  line-height: 22px;
+  list-style: disc;
+}
+
+.latestHighlights + :global(.t-mono),
+.latestTopics + :global(.t-mono) {
+  margin-top: 8px;
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.latestTopics {
+  margin-top: 10px;
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.latestAxis {
+  display: flex;
+  justify-content: space-between;
+  margin-top: -6px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-3);
+}
+
+/* With no ribbon (length unknown), the link stands alone under the head. */
+.axisOnly {
+  justify-content: center;
+  margin-top: 16px;
+}
+
+.allSections {
+  color: var(--text-2);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.allSections:hover {
+  color: var(--text);
+}
+
+.moments {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px 24px;
+  margin-top: 28px;
+}
+
+.moments li {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.moments li > :first-child {
+  margin-top: -2px;
+}
+
+.momentTitle {
+  font-size: 15px;
+  line-height: 21px;
+}
+
+/* ---- Recent streams ---- */
+
+.recent {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.recentLink {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.recentTitle {
+  font-size: 15px;
+  line-height: 20px;
+  font-weight: 600;
+}
+
+/* What the stream covers, in two lines at most. */
+.recentHighlight {
+  display: -webkit-box;
+  margin-top: -8px;
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 18px;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.recent :global(.t-mono) {
+  margin-top: 8px;
+  font-size: 12px;
+  font-weight: 400;
+}
+
+/* ---- Topics ---- */
+
+.categories {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+/* One group (no categories yet) takes the full width at every size. */
+.categories.single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.category {
+  position: relative;
+  padding: 20px 20px 22px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+}
+
+.categoryHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.categoryHead :global(.t-mono) {
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.topicChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.topicChips :global(a) {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 13.5px;
+}
+
+@media (max-width: 1100px) {
+  .hero {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .continue {
+    max-width: 480px;
+  }
+
+  .moments,
+  .recent {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .categories {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* ---- Phone (390): the hero, the course in progress, courses and topics ---- */
+
+@media (max-width: 720px) {
+  .home {
+    padding-top: 24px;
+  }
+
+  .hero h1 {
+    font-size: 34px;
+    line-height: 38px;
+  }
+
+  .wide,
+  .desktopOnly {
+    display: none;
+  }
+
+  .narrow {
+    display: inline;
+  }
+
+  .search {
+    margin-top: 20px;
+  }
+
+  .popular {
+    margin: 16px calc(-1 * var(--gutter)) 0;
+    padding-inline: var(--gutter);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .popularLabel {
+    display: none;
+  }
+
+  .chips {
+    flex-wrap: nowrap;
+  }
+
+  .chips :global(a) {
+    height: 40px;
+    padding-inline: 14px;
+    font-size: 15px;
+  }
+
+  .stats {
+    margin-top: 16px;
+    font-size: 12px;
+  }
+
+  .stats b {
+    font-weight: 400;
+    color: var(--text-2);
+  }
+
+  .hero {
+    gap: 40px;
+  }
+
+  .continue {
+    max-width: none;
+  }
+
+  .card {
+    padding: 18px;
+  }
+
+  .continueTitle {
+    font-size: 21px;
+    line-height: 27px;
+  }
+
+  .upNext {
+    margin-top: 4px;
+    padding-top: 0;
+    border: 0;
+  }
+
+  .nextTitle {
+    font-weight: 400;
+    font-size: 15px;
+    color: var(--text-2);
+  }
+
+  .resume {
+    height: 48px;
+  }
+
+  .block {
+    margin-top: 48px;
+  }
+
+  .courses {
+    display: flex;
+    gap: 12px;
+    margin-inline: calc(-1 * var(--gutter));
+    padding-inline: var(--gutter);
+    overflow-x: auto;
+    scroll-snap-type: x mandatory;
+    scroll-padding-inline: var(--gutter);
+    scrollbar-width: none;
+  }
+
+  .courses > li {
+    flex: 0 0 82%;
+    scroll-snap-align: start;
+  }
+
+  .courses :global(.t-small) {
+    display: none;
+  }
+
+  .categories {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .category {
+    padding: 14px 16px;
+  }
+
+  .categoryHead {
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .categoryHead :global(.t-h3) {
+    font-size: 16px;
+    line-height: 22px;
+  }
+
+  .categoryLink::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+  }
+
+  .topicChips {
+    display: none;
+  }
+}

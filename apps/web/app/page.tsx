@@ -1,11 +1,9 @@
-export default function Home() {
-  return (
-    <main className="container" style={{ paddingBlock: 64 }}>
-      <h1 className="t-display">
-        Search any topic.
-        <br />
-        Land on the minute it is taught.
-      </h1>
-    </main>
-  );
+import type { Metadata } from "next";
+import { Home } from "@/components/Home";
+import { pageMetadata } from "@/lib/pageMetadata";
+
+export const metadata: Metadata = pageMetadata({ path: "/" });
+
+export default function Page() {
+  return <Home />;
 }

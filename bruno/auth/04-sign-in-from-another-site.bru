@@ -1,0 +1,28 @@
+meta {
+  name: auth/sign-in/magic-link from another site
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{baseUrl}}/auth/sign-in/magic-link
+  body: json
+  auth: none
+}
+
+headers {
+  origin: https://evil.example.com
+}
+
+body:json {
+  {
+    "email": "{{email}}",
+    "callbackURL": "{{webOrigin}}/courses"
+  }
+}
+
+tests {
+  test("refuses a request another site makes", () => {
+    expect(res.status).to.equal(403);
+  });
+}

@@ -1,0 +1,28 @@
+meta {
+  name: not an admin
+  type: http
+  seq: 8
+}
+
+post {
+  url: {{baseUrl}}/admin/courses
+  body: json
+  auth: none
+}
+
+headers {
+  Cookie: {{learnerCookie}}
+}
+
+body:json {
+  {}
+}
+
+tests {
+  // Signed in as a learner: refused; without a learner's cookie, asked to sign in.
+  test("refuses anyone but an admin", function () {
+    expect(res.status).to.equal(200);
+    expect(res.body.status).to.equal("error");
+    expect(res.body.errorCode).to.be.oneOf(["FORBIDDEN", "UNAUTHENTICATED"]);
+  });
+}

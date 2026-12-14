@@ -136,6 +136,21 @@
   }
 
   .thumb {
-    width: 72px;
+    width: 64px;
+  }
+
+  .title {
+    font-size: 14px;
+    line-height: 20px;
+  }
+
+  .meta {
+    font-size: 11.5px;
+    line-height: 16px;
+  }
+
+  .length {
+    min-width: 0;
+    font-size: 11.5px;
   }
 }

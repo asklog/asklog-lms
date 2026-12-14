@@ -59,6 +59,25 @@ cd bruno && pnpm dlx @usebruno/cli run --env local
 
 Signed out, functions that need an account answer `UNAUTHENTICATED`. To run them as a learner, pass a session cookie (and a lesson id) as secret variables, never written into the collection, for example from 1Password: `op run -- sh -c 'pnpm dlx @usebruno/cli run --env local --env-var "sessionCookie=$SESSION_COOKIE" --env-var "lessonId=$LESSON_ID"'`.
 
+## Proposing section topics
+
+Run this by hand with a signed-in local Codex or Claude CLI. The command sends the taxonomy, section titles, summaries and video metadata to the selected agent. It selects untagged, non-rejected sections of confirmed, available videos that the streamer has not excluded.
+
+```sh
+pnpm --filter @asklog-lms/api topics propose --agent codex --limit 20 --dry-run
+pnpm --filter @asklog-lms/api topics propose --agent claude --limit 20
+```
+
+Both commands save the answer under `apps/api/.topics/`. A dry run stops before writing proposals. To work with the files yourself, export the input and import the answer using paths relative to `apps/api`.
+
+```sh
+pnpm --filter @asklog-lms/api topics export --out .topics-input.json --limit 20
+# Give the exported instructions and data to the agent and save its JSON answer.
+pnpm --filter @asklog-lms/api topics import .topics-answer.json --by codex
+```
+
+Import checks section eligibility again. It keeps existing topics and tags, skips rejected topics and reports naming conflicts. New topics and tags both require admin review before viewers can see them.
+
 ## Commit convention
 
 Every commit and every pull request title follows [Conventional Commits](https://www.conventionalcommits.org/). Pull requests are squash merged, so the title becomes the commit on `main`.
@@ -91,10 +110,11 @@ Scopes name the app or package a change touches, such as `web` or `api`. For exa
 
 Pull requests are welcome. Fork the repo, make your change on a branch, and open a pull request against `main`.
 
+- Pull requests must target `main`. Pull requests against any other branch are closed without review.
 - `main` is protected: every change goes through a pull request, and nothing is pushed to it directly.
 - Pull requests are squash merged, so each one lands on `main` as a single commit named after the pull request.
-- Run `pnpm check` before you open one.
-- GitHub Actions workflows from forks only run after a maintainer approves them.
+- Run `pnpm check` (typecheck, lint, test, build) before you open one: GitHub Actions is used for deployment only, so pull requests run no checks.
+- The `deploy` branch is written only by the deploy workflow after a merge to `main`; nobody else can push to it or merge into it.
 
 ## Security
 

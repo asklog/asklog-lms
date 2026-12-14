@@ -9,7 +9,7 @@
 import { and, eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import { db } from "../src/db/client.js";
-import { channels, courseModules, courses, ingestRuns, lessons, sections, videos } from "../src/db/schema.js";
+import { channels, courseModules, courses, ingestRuns, lessons, progress, sections, users, videos } from "../src/db/schema.js";
 import { runIngest, type IngestContext } from "../src/ingest/ingest.js";
 import { IngestRunActiveError, ingestStore } from "../src/ingest/store.js";
 import type { EmbedStatus, FeedVideo, YouTubeFeed } from "../src/ingest/youtube/feed.js";
@@ -40,11 +40,12 @@ function feed(videos: FeedVideo[], embed: Record<string, EmbedStatus> = {}) {
 
 let clock = new Date("2026-12-07T03:00:00Z");
 
-function run(source: { feed?: YouTubeFeed }, kind: "sync" | "reconcile" = "sync") {
+function run(source: { feed?: YouTubeFeed; listPublic?: IngestContext["listPublic"] }, kind: "sync" | "reconcile" = "sync") {
   const context: IngestContext = {
     store: ingestStore(),
     channelId: CHANNEL,
     feed: source.feed ?? feed([]),
+    listPublic: source.listPublic ?? (async () => new Set(["other", ...(await source.feed!.getChannel(CHANNEL)).videos.map((v) => v.id)])),
     now: () => clock,
   };
   return runIngest({ kind, trigger: kind === "reconcile" ? "nightly" : "manual", triggeredBy: null }, context);
@@ -77,7 +78,7 @@ async function courseUsing(externalId: string) {
 beforeEach(async () => {
   clock = new Date("2026-12-07T03:00:00Z");
   // The api's login may change rows but not truncate.
-  for (const table of [ingestRuns, lessons, courseModules, courses, sections, videos, channels]) await db().delete(table);
+  for (const table of [ingestRuns, lessons, courseModules, courses, progress, users, sections, videos, channels]) await db().delete(table);
 });
 
 describe("an RSS run", () => {
@@ -195,6 +196,17 @@ describe("the streamer's decisions", () => {
     expect(counts.sections).toBe(0);
   });
 
+  it("keeps progress on a chapter that disappears", async () => {
+    await run({ feed: feed([feedVideo("vid00000001")]) });
+    const [chapter] = await db().select().from(sections).where(eq(sections.startSeconds, 300));
+    await db().insert(users).values({ id: "learner", name: "Learner", email: "learner@example.test" });
+    await db().insert(progress).values({ userId: "learner", sectionId: chapter!.id, positionSeconds: 320 });
+
+    await run({ feed: feed([feedVideo("vid00000001", { description: "" })]) });
+    expect((await sectionsOf("vid00000001")).map((s) => s.start)).toEqual([300]);
+    expect(await db().select().from(progress)).toMatchObject([{ positionSeconds: 320 }]);
+  });
+
   it("an unreviewed chapter section a course uses is kept when its chapter goes", async () => {
     await run({ feed: feed([feedVideo("vid00000001")]) });
     const v = (await video("vid00000001"))!;
@@ -269,12 +281,19 @@ describe("a video that goes away", () => {
       channelId: other!.id,
       externalId: "vid00000009",
       title: "A talk",
+      publishedAt: clock,
       durationSeconds: 600,
       privacyStatus: "public",
       embeddable: true,
       availability: "available",
     });
     await courseUsing("vid00000009");
+
+    await run({
+      feed: feed([]),
+      listPublic: async (id) => new Set(id === other!.externalId ? ["vid00000009"] : ["other"]),
+    }, "reconcile");
+    expect(await video("vid00000009")).toMatchObject({ availability: "available", flaggedAt: null });
 
     await run({ feed: feed([], { vid00000009: "removed" }) }, "reconcile");
 
@@ -299,7 +318,7 @@ describe("runs", () => {
 
   it("run one at a time, and a run abandoned hours ago does not block the next", async () => {
     const store = ingestStore();
-    await store.startRun({ kind: "sync", trigger: "manual", triggeredBy: "subham" });
+    const stale = await store.startRun({ kind: "sync", trigger: "manual", triggeredBy: "subham" });
 
     await expect(store.startRun({ kind: "reconcile", trigger: "nightly", triggeredBy: null })).rejects.toBeInstanceOf(
       IngestRunActiveError,
@@ -307,6 +326,7 @@ describe("runs", () => {
 
     await db().update(ingestRuns).set({ startedAt: new Date(Date.now() - 3 * 60 * 60 * 1000) });
     await store.startRun({ kind: "reconcile", trigger: "nightly", triggeredBy: null });
+    await store.finishRun(stale, { counts: { checked: 0, available: 0, unavailable: 0, sections: 0 }, error: null });
     const runs = await db().select({ status: ingestRuns.status, error: ingestRuns.error }).from(ingestRuns).orderBy(ingestRuns.startedAt);
     expect(runs).toEqual([
       { status: "failed", error: "Abandoned: still running after 2 hours" },

@@ -2,7 +2,7 @@
 # run that brings the channel's videos and chapter sections up to date and
 # flags videos that can no longer play. Each run is recorded in ingest_runs.
 #
-# It reads the channel's public RSS feed and oEmbed only; no key or Secret.
+# It reads public RSS, channel listings and oEmbed without a YouTube key.
 apiVersion: batch/v1
 kind: CronJob
 metadata:

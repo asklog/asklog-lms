@@ -38,8 +38,8 @@ export const functions: AnyApiFunction[] = [
     inputSchema: progressMarkInput,
     outputSchema: progressMarkOutput,
     run: async ({ lessonId, done }, ctx) => {
-      await saveLessonProgress(db(), ctx.caller.id, await playable(lessonId), { completed: done });
-      return { done };
+      const stored = await saveLessonProgress(db(), ctx.caller.id, await playable(lessonId), { completed: done });
+      return { done: stored.completed };
     },
   },
   {

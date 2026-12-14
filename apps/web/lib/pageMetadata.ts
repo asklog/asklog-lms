@@ -5,8 +5,12 @@ interface PageMetadata {
   /** The page's own title; the layout adds " · asklog learn". */
   title?: string;
   description?: string;
-  /** The page's path, for its canonical link and og:url. */
-  path: string;
+  /**
+   * The page's path, for its canonical link and og:url. Left out for pages
+   * whose address carries the record (/topic?slug=...), which a static
+   * build cannot know.
+   */
+  path?: string;
   /** Pages that should stay out of search results, such as error pages. */
   noindex?: boolean;
 }
@@ -17,14 +21,14 @@ export function pageMetadata({ title, description = SITE_DESCRIPTION, path, noin
   return {
     ...(title ? { title } : {}),
     description,
-    alternates: { canonical: path },
+    ...(path !== undefined && { alternates: { canonical: path } }),
     openGraph: {
       type: "website",
       siteName: SITE_NAME,
       locale: "en_US",
       title: ogTitle,
       description,
-      url: path,
+      ...(path !== undefined && { url: path }),
     },
     twitter: { card: "summary", title: ogTitle, description },
     ...(noindex ? { robots: { index: false, follow: true } } : {}),

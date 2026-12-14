@@ -33,6 +33,29 @@ describe("SegmentRibbon", () => {
     ]);
     expect(links[1]?.getAttribute("aria-current")).toBe("true");
   });
+
+  it("leaves uncovered stretches as track and plays a segment without a link", async () => {
+    const onPlay = vi.fn();
+    const { container } = render(
+      <SegmentRibbon
+        duration={1000}
+        onPlay={onPlay}
+        segments={[
+          { id: "a", start: 200, end: 300, title: "First", state: "unwatched" },
+          { id: "b", start: 600, end: 700, title: "Second", state: "now" },
+        ]}
+      />,
+    );
+    // Before, between and after the two segments.
+    expect(container.querySelectorAll("li[aria-hidden=true]")).toHaveLength(3);
+    const buttons = screen.getAllByRole("button");
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual([
+      "Section 1, 3:20, First, not watched",
+      "Section 2, 10:00, Second, playing now",
+    ]);
+    await userEvent.click(buttons[0]!);
+    expect(onPlay).toHaveBeenCalledWith(expect.objectContaining({ id: "a" }));
+  });
 });
 
 describe("SpanRibbon", () => {

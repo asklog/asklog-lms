@@ -1,0 +1,28 @@
+meta {
+  name: auth/sign-in/magic-link to another site
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{baseUrl}}/auth/sign-in/magic-link
+  body: json
+  auth: none
+}
+
+headers {
+  origin: {{webOrigin}}
+}
+
+body:json {
+  {
+    "email": "{{email}}",
+    "callbackURL": "https://evil.example.com/steal"
+  }
+}
+
+tests {
+  test("refuses a link that would land on another site", () => {
+    expect(res.status).to.equal(403);
+  });
+}

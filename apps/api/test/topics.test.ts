@@ -35,6 +35,8 @@ beforeEach(async () => {
           privacyStatus: "public",
           embeddable: true,
           availability: "available",
+          playbackConfirmedAt: new Date(),
+          playbackConfirmedBy: "reviewer",
           ...values,
         })
         .returning()
@@ -99,6 +101,38 @@ describe("importing proposals", () => {
     expect(tags[0]).toMatchObject({ status: "proposed", proposedBy: "claude", note: "syncs an app to k3s" });
   });
 
+  it("skips a name collision without losing other proposals or guessing a slug", async () => {
+    await db().insert(topics).values({ slug: "argocd", name: "Argo CD", status: "approved" });
+    const result = await importProposals({
+      topics: [
+        { slug: "argo-cd", name: "ARGO cd", category: null, description: null, aliases: [] },
+        { slug: "k3s", name: "K3s", category: null, description: null, aliases: [] },
+      ],
+      sections: [{ sectionId: ids.argo, topics: ["argo-cd", "k3s"], note: null }],
+    }, by);
+    expect(result).toMatchObject({ topicsAdded: 1, tagsAdded: 1 });
+    expect(result.notes[0]).toContain("name already used");
+    const [tag] = await db().select().from(sectionTopics).innerJoin(topics, eq(topics.id, sectionTopics.topicId));
+    expect(tag?.topics.slug).toBe("k3s");
+    expect(tag?.section_topics.status).toBe("proposed");
+  });
+
+  it("rechecks eligibility on import and drops orphaned topics", async () => {
+    const file = {
+      topics: [{ slug: "k3s", name: "k3s", category: null, description: null, aliases: [] }],
+      sections: Object.values(ids).map((sectionId) => ({ sectionId, topics: ["k3s"], note: null })),
+    };
+    await db().update(videos).set({ playbackConfirmedAt: null, playbackConfirmedBy: null });
+    expect((await proposalInput({ limit: 10 })).sections).toEqual([]);
+    expect(await importProposals(file, by)).toMatchObject({ topicsAdded: 0, tagsAdded: 0 });
+    await db().update(videos).set({ excluded: true, playbackConfirmedAt: new Date(), playbackConfirmedBy: "reviewer" });
+    expect(await importProposals(file, by)).toMatchObject({ topicsAdded: 0, tagsAdded: 0 });
+    await db().update(videos).set({ excluded: false });
+    await db().update(sections).set({ status: "rejected" }).where(eq(sections.id, ids.argo));
+    expect(await importProposals(file, by)).toMatchObject({ topicsAdded: 1, tagsAdded: 1 });
+    expect(await db().select().from(sectionTopics)).toMatchObject([{ sectionId: ids.k3s, status: "proposed" }]);
+  });
+
   it("never changes a topic the streamer already has, and skips rejected ones", async () => {
     await db().insert(topics).values([
       { slug: "k3s", name: "k3s (lightweight Kubernetes)", status: "approved" },
@@ -123,7 +157,7 @@ describe("importing proposals", () => {
         "topic k3s: unknown category nope, proposed without one",
         `section ${ids.k3s}: topic giveaways was rejected`,
         `section ${ids.k3s}: unknown topic made-up`,
-        "section 00000000-0000-4000-8000-000000000000: not found",
+        "section 00000000-0000-4000-8000-000000000000: not found or no longer eligible",
       ],
     });
     expect((await db().select().from(topics).where(eq(topics.slug, "k3s")))[0]).toMatchObject({ name: "k3s (lightweight Kubernetes)", status: "approved" });
@@ -159,34 +193,43 @@ describe("topics script", () => {
 });
 
 describe("topics propose", () => {
-  it("hands the untagged sections to the agent and imports its answer", async () => {
+  it.each(["claude", "codex"])("hands the untagged sections to %s and imports only after a dry run", async (agent) => {
     await db().insert(topics).values({ slug: "k3s", name: "k3s", status: "approved" });
-    // A stand-in for `claude -p`: tags every section it is given with k3s.
+    // A local stand-in for each CLI tags every section it receives with k3s.
     const bin = await mkdtemp(join(tmpdir(), "asklog-agent-"));
     await writeFile(
-      join(bin, "claude"),
+      join(bin, agent),
       `#!/usr/bin/env node
+if (process.env.DATABASE_URL || process.env.TEST_DATABASE_URL) process.exit(2);
 let input = "";
 process.stdin.on("data", (c) => (input += c)).on("end", () => {
   const { sections } = JSON.parse(input.slice(input.indexOf("Input:") + 6));
   const tags = sections.map((s) => ({ sectionId: s.sectionId, topics: ["k3s"], note: null }));
+  const last = process.argv.indexOf("--output-last-message");
+  if (last !== -1) {
+    if (!process.argv.includes("read-only") || !process.argv.includes("--ignore-user-config")) process.exit(3);
+    require("node:fs").writeFileSync(process.argv[last + 1], JSON.stringify({ topics: [], sections: tags }));
+    return;
+  }
   console.log("Here are my proposals:\\n" + JSON.stringify({ topics: [], sections: tags }));
 });
 `,
     );
-    await chmod(join(bin, "claude"), 0o755);
+    await chmod(join(bin, agent), 0o755);
     const path = process.env.PATH;
     const cwd = process.cwd();
     process.env.PATH = `${bin}:${path}`;
     process.chdir(bin);
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     try {
-      expect(await main(["propose", "--agent", "claude"])).toBe(0);
+      expect(await main(["propose", "--agent", agent, "--dry-run"])).toBe(0);
+      expect(await db().select().from(sectionTopics)).toEqual([]);
+      expect(await main(["propose", "--agent", agent])).toBe(0);
 
       const tagged = await db().select({ sectionId: sectionTopics.sectionId, proposedBy: sectionTopics.proposedBy }).from(sectionTopics);
       expect(tagged.map((t) => t.sectionId).sort()).toEqual([ids.k3s, ids.argo].sort());
-      expect(tagged.every((t) => t.proposedBy === "claude")).toBe(true);
-      expect(await readdir(join(bin, ".topics"))).toHaveLength(1);
+      expect(tagged.every((t) => t.proposedBy === agent)).toBe(true);
+      expect(await readdir(join(bin, ".topics"))).toHaveLength(2);
       expect(log).toHaveBeenCalledWith(expect.stringContaining("0 new topics, 2 section tags"));
     } finally {
       log.mockRestore();

@@ -1,0 +1,265 @@
+/* docs/design/sign-in.png: the product's promise on dark, sign-in on paper. */
+
+.page {
+  display: grid;
+  grid-template-columns: minmax(0, 37fr) minmax(0, 35fr);
+  min-height: 100dvh;
+}
+
+/* ---- The story (left) ---- */
+
+.story {
+  display: flex;
+  flex-direction: column;
+  padding: 40px 56px;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.pitch {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  max-width: 560px;
+  padding-block: 48px;
+}
+
+/* The design's headline: display type at 48 px, so it sets in two lines. */
+.headline {
+  margin-bottom: 24px;
+  font-size: 48px;
+  line-height: 52px;
+}
+
+.lede {
+  margin-bottom: 32px;
+  font-size: 17px;
+  line-height: 26px;
+  color: var(--text-2);
+}
+
+.domain {
+  color: var(--text-3);
+}
+
+.example {
+  margin: 0;
+  padding: 24px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+}
+
+.exampleHead {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.exampleThumb {
+  flex: none;
+  width: 160px;
+}
+
+.exampleTitle {
+  color: var(--text);
+}
+
+.exampleMeta {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.exampleSection {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+  font-weight: 600;
+}
+
+.examplePill {
+  flex: none;
+  padding: 3px 8px;
+  border-radius: var(--r-sm);
+  background: var(--amber-soft);
+  color: var(--amber-ink);
+}
+
+/* ---- Sign-in (right) ---- */
+
+.panel {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 48px 24px;
+  border-left: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.form {
+  width: 100%;
+  max-width: 400px;
+}
+
+.title {
+  font-size: 32px;
+  line-height: 38px;
+}
+
+/*
+ * "Check your email", and the panel's heading after Try again, take focus so
+ * the next Tab starts from them; they are not controls.
+ */
+.title:focus {
+  outline: none;
+}
+
+.intro {
+  margin: 12px 0 32px;
+  color: var(--text-2);
+}
+
+.address {
+  color: var(--text);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.failure {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  margin: -12px 0 24px;
+  padding: 12px 14px;
+  border-radius: var(--r-md);
+  background: var(--danger-soft);
+  color: var(--text);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.failure svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--danger);
+}
+
+.providers {
+  display: grid;
+  gap: 12px;
+}
+
+.or {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 28px 0 24px;
+  color: var(--text-3);
+  font-size: 14px;
+}
+
+.or::before,
+.or::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+
+.emailForm {
+  display: grid;
+  gap: 10px;
+}
+
+.label {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+}
+
+.input {
+  height: 48px;
+  padding: 0 14px;
+  /* --text-3: at least 3:1 against the panel and the field in both themes (WCAG 1.4.11). */
+  border: 1px solid var(--text-3);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  font-size: 16px;
+}
+
+.input::placeholder {
+  color: var(--text-3);
+}
+
+.input:focus-visible {
+  outline-offset: 0;
+  border-color: var(--teal);
+}
+
+.fine {
+  margin-top: 32px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-3);
+}
+
+.sentIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  margin-bottom: 20px;
+  border-radius: 50%;
+  background: var(--teal-soft);
+  color: var(--teal);
+}
+
+.sentActions {
+  display: grid;
+  gap: 8px;
+}
+
+/* ---- Narrow screens: a short dark band above the form ---- */
+
+@media (max-width: 960px) {
+  .page {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+  }
+
+  .story {
+    padding: 24px 16px 32px;
+  }
+
+  .pitch {
+    padding-block: 32px 0;
+  }
+
+  .headline {
+    margin-bottom: 0;
+    font-size: 32px;
+    line-height: 38px;
+  }
+
+  .lede,
+  .example,
+  .domain {
+    display: none;
+  }
+
+  .title {
+    font-size: 24px;
+    line-height: 30px;
+  }
+
+  .panel {
+    border-left: 0;
+    align-items: flex-start;
+    padding: 32px 16px 48px;
+  }
+}

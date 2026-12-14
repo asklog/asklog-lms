@@ -1,0 +1,31 @@
+meta {
+  name: topic update
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{baseUrl}}/admin/topic-update
+  body: json
+  auth: none
+}
+
+headers {
+  Cookie: {{adminCookie}}
+}
+
+body:json {
+  { "topicId": "{{topicId}}", "status": "approved" }
+}
+
+tests {
+  // Without an admin's session cookie in the environment, every admin function asks for sign-in.
+  test("approves the topic", function () {
+    expect(res.status).to.equal(200);
+    if (res.body.status === "error") {
+      expect(res.body.errorCode).to.equal("UNAUTHENTICATED");
+      return;
+    }
+    expect(res.body.output.status).to.equal("approved");
+  });
+}

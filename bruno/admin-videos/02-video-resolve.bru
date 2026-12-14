@@ -1,0 +1,32 @@
+meta {
+  name: video resolve
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{baseUrl}}/admin/video-resolve
+  body: json
+  auth: none
+}
+
+headers {
+  Cookie: {{adminCookie}}
+}
+
+body:json {
+  { "videoId": "{{videoId}}", "flaggedAt": "{{flaggedAt}}", "resolution": "Replaced the lesson" }
+}
+
+tests {
+  // CONFLICT when the video has no open flag, or flaggedAt is not the open one.
+  // Without an admin's session cookie in the environment, every admin function asks for sign-in.
+  test("resolves the flag", function () {
+    expect(res.status).to.equal(200);
+    if (res.body.status === "error") {
+      expect(res.body.errorCode).to.be.oneOf(["UNAUTHENTICATED", "CONFLICT"]);
+      return;
+    }
+    expect(res.body.output.flagResolvedAt).to.be.a("string");
+  });
+}

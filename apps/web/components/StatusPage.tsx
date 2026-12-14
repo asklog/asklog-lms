@@ -7,7 +7,7 @@ interface StatusPageProps {
   code: string;
   title: string;
   children: ReactNode;
-  /** An action before the way home, such as "Try again". */
+  /** The main action in place of search, such as "Try again". */
   action?: ReactNode;
 }
 
@@ -27,9 +27,12 @@ export function StatusPage({ code, title, children, action }: StatusPageProps) {
         <h1 className={styles.title}>{title}</h1>
         <div className={styles.body}>{children}</div>
         <div className={styles.actions}>
-          {action}
-          {/* Home is the way on that every build ships; search joins it with its page. */}
-          <Link href="/" className={action ? styles.secondary : styles.primary}>
+          {action ?? (
+            <Link href="/search" className={styles.primary}>
+              Search any topic
+            </Link>
+          )}
+          <Link href="/" className={styles.secondary}>
             Go to the home page
           </Link>
         </div>

@@ -1,11 +1,15 @@
-/** Formats seconds as a timecode: "0:00", "8:40", "2:14:30". */
-export function formatTimecode(totalSeconds: number): string {
+/**
+ * Formats seconds as a timecode: "0:00", "8:40", "2:14:30". With `hours`,
+ * always shows the hour ("0:09:40"), so times inside a stream longer than an
+ * hour line up.
+ */
+export function formatTimecode(totalSeconds: number, { hours = false } = {}): string {
   const s = Math.max(0, Math.floor(totalSeconds));
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
   const sec = s % 60;
   const ss = String(sec).padStart(2, "0");
-  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
+  return h > 0 || hours ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
 }
 
 /** Formats a range of seconds: "2:14:30 - 2:23:10". */
@@ -24,8 +28,9 @@ export function formatLength(totalSeconds: number): string {
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-/** Formats an ISO date as "23 Oct 2026", or "23 Oct" with `short`. */
-export function formatDate(iso: string, { short = false } = {}): string {
+/** Formats an ISO date as "23 Oct 2026", or "23 Oct" with `short`; nothing for an unknown date. */
+export function formatDate(iso: string | null, { short = false } = {}): string {
+  if (!iso) return "";
   const [y = 0, mo = 1, d = 1] = iso.slice(0, 10).split("-").map(Number);
   const day = `${d} ${MONTHS[mo - 1] ?? ""}`;
   return short ? day : `${day} ${y}`;

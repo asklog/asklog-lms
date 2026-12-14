@@ -1,0 +1,31 @@
+meta {
+  name: course create
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{baseUrl}}/admin/course-create
+  body: json
+  auth: none
+}
+
+headers {
+  Cookie: {{adminCookie}}
+}
+
+body:json {
+  { "slug": "bruno-draft", "title": "A draft from Bruno" }
+}
+
+tests {
+  // Signed in, a second run finds the slug taken.
+  test("creates a draft", function () {
+    expect(res.status).to.equal(200);
+    if (res.body.status === "error") {
+      expect(res.body.errorCode).to.be.oneOf(["UNAUTHENTICATED", "CONFLICT"]);
+      return;
+    }
+    expect(res.body.output.course.status).to.equal("draft");
+  });
+}

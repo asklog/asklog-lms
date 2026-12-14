@@ -1,0 +1,27 @@
+meta {
+  name: not json
+  type: http
+  seq: 8
+}
+
+post {
+  url: {{baseUrl}}/admin/topic-update
+  body: text
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+  Cookie: {{adminCookie}}
+}
+
+body:text {
+  {not json
+}
+
+tests {
+  test("answers 400 with an envelope", function () {
+    expect(res.status).to.equal(400);
+    expect(res.body.errorCode).to.equal("INVALID_INPUT");
+  });
+}

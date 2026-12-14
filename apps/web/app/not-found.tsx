@@ -8,7 +8,7 @@ export const metadata: Metadata = pageMetadata({ title: "Not found", path: "/404
 export default function NotFound() {
   return (
     <StatusPage code="404" title="Nothing at this link">
-      <p>It may have moved, or the address has a typo.</p>
+      <p>It may have moved, or the address has a typo. The minute you want is probably one search away.</p>
     </StatusPage>
   );
 }

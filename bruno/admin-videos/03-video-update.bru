@@ -1,0 +1,31 @@
+meta {
+  name: video update
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{baseUrl}}/admin/video-update
+  body: json
+  auth: none
+}
+
+headers {
+  Cookie: {{adminCookie}}
+}
+
+body:json {
+  { "videoId": "{{videoId}}", "playbackConfirmed": true }
+}
+
+tests {
+  // Without an admin's session cookie in the environment, every admin function asks for sign-in.
+  test("confirms playback", function () {
+    expect(res.status).to.equal(200);
+    if (res.body.status === "error") {
+      expect(res.body.errorCode).to.be.oneOf(["UNAUTHENTICATED"]);
+      return;
+    }
+    expect(res.body.output.playbackConfirmedAt).to.be.a("string");
+  });
+}

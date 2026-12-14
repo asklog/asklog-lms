@@ -1,0 +1,66 @@
+.embed {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: var(--r-lg);
+  background: var(--thumb);
+}
+
+.frame {
+  width: 100%;
+  height: 100%;
+}
+
+.embed iframe {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
+/* Always dark, like the end card, whatever the theme. */
+.failed {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px 32px;
+  background: rgb(10 12 14);
+  color: #ecede9;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.failedTitle {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 24px;
+}
+
+.failedActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.failedButton {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid #3a4046;
+  border-radius: var(--r-md);
+  background: none;
+  color: #ecede9;
+  font-weight: 500;
+  text-decoration: none;
+}
+
+@media (max-width: 720px) {
+  .failed {
+    padding: 16px;
+  }
+}
