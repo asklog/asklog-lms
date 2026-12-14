@@ -1,4 +1,4 @@
-import { formatTimecode, highlight } from "@asklog-lms/design";
+import { formatTimecode } from "@asklog-lms/design";
 import type { Quote as QuoteData } from "@/lib/types";
 import styles from "./Quote.module.css";
 
@@ -6,11 +6,9 @@ import styles from "./Quote.module.css";
 export function Quote({ quote, showTime = true }: { quote: QuoteData; showTime?: boolean }) {
   return (
     <p className={styles.quote}>
-      {showTime && <span className={`${styles.time} t-mono`}>{formatTimecode(quote.at)}</span>}
+      {showTime && quote.at !== null && <span className={`${styles.time} t-mono`}>{formatTimecode(quote.at)}</span>}
       &quot;
-      {highlight(quote.text, quote.terms).map((part, i) =>
-        part.match ? <mark key={i}>{part.text}</mark> : part.text,
-      )}
+      {quote.parts.map((part, i) => (part.matched ? <mark key={i}>{part.text}</mark> : part.text))}
       &quot;
     </p>
   );

@@ -1,0 +1,31 @@
+meta {
+  name: course publish
+  type: http
+  seq: 5
+}
+
+post {
+  url: {{baseUrl}}/admin/course-publish
+  body: json
+  auth: none
+}
+
+headers {
+  Cookie: {{adminCookie}}
+}
+
+body:json {
+  { "courseId": "{{courseId}}", "published": true }
+}
+
+tests {
+  // CONFLICT when a lesson cannot play; the message names it.
+  test("publishes, or says what is in the way", function () {
+    expect(res.status).to.equal(200);
+    if (res.body.status === "error") {
+      expect(res.body.errorCode).to.be.oneOf(["UNAUTHENTICATED", "CONFLICT"]);
+      return;
+    }
+    expect(res.body.output.course.status).to.equal("published");
+  });
+}

@@ -1,0 +1,145 @@
+/**
+ * Topic review in the database. Every rule that two admin tabs could race on
+ * is checked by Postgres in the same statement or transaction as the change:
+ * one live topic per name is the unique index `topics_live_name_idx`, and a
+ * section's tag is approved only while its topic row is locked and not
+ * rejected.
+ */
+import type { AdminTopic, AdminTopicSection, AdminTopicsOutput, AdminTopicsQuery, ReviewStatus } from "@asklog-lms/contracts";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { nextPageReachable } from "../../catalog/read.js";
+import { ApiError } from "../../core/errors.js";
+import type { Db } from "../../db/client.js";
+import { violatesUnique } from "../../db/errors.js";
+import { sections, sectionTopics, topics, videos } from "../../db/schema.js";
+
+const LIVE_NAME_INDEX = "topics_live_name_idx";
+
+type TopicRow = typeof topics.$inferSelect;
+
+export async function listTopics(db: Db, { status, limit, offset }: AdminTopicsQuery): Promise<AdminTopicsOutput> {
+  const rows = await db
+    .select()
+    .from(topics)
+    .where(status ? eq(topics.status, status) : undefined)
+    .orderBy(sql`${topics.proposedAt} desc nulls last`, desc(topics.createdAt), asc(topics.id))
+    .limit(limit + 1)
+    .offset(offset);
+  const page = rows.slice(0, limit);
+  return { topics: await withSections(db, page), page: { limit, offset, hasMore: rows.length > limit && nextPageReachable({ limit, offset }) } };
+}
+
+export async function getTopic(db: Db, topicId: string): Promise<AdminTopic | undefined> {
+  const [row] = await db.select().from(topics).where(eq(topics.id, topicId));
+  return row && (await withSections(db, [row]))[0];
+}
+
+/** Renames a topic (keeping the old name as an alias), sets its status, or both. */
+export async function updateTopic(
+  db: Db,
+  topicId: string,
+  change: { name?: string; status?: Exclude<ReviewStatus, "proposed"> },
+): Promise<AdminTopic> {
+  try {
+    await db.transaction(async (tx) => {
+      const [topic] = await tx.select().from(topics).where(eq(topics.id, topicId)).for("update");
+      if (!topic) throw notFound();
+      const renamed = change.name !== undefined && change.name !== topic.name;
+      // A change of case only is a correction, not a name worth searching by.
+      const keepAlias =
+        renamed &&
+        change.name!.toLowerCase() !== topic.name.toLowerCase() &&
+        !topic.aliases.some((alias) => alias.toLowerCase() === topic.name.toLowerCase());
+      await tx
+        .update(topics)
+        .set({
+          ...(renamed && { name: change.name }),
+          ...(keepAlias && { aliases: [...topic.aliases, topic.name] }),
+          ...(change.status && { status: change.status }),
+          updatedAt: new Date(),
+        })
+        .where(eq(topics.id, topicId));
+    });
+  } catch (error) {
+    // Covers a rename and a rejected topic approved again under a name taken since.
+    if (violatesUnique(error, LIVE_NAME_INDEX)) {
+      throw new ApiError("Another topic that is not rejected already has this name.", "CONFLICT");
+    }
+    throw error;
+  }
+  const topic = await getTopic(db, topicId);
+  if (!topic) throw notFound();
+  return topic;
+}
+
+/** Approves or rejects one section's tag with a topic. */
+export async function updateTopicSection(
+  db: Db,
+  topicId: string,
+  sectionId: string,
+  status: Exclude<ReviewStatus, "proposed">,
+): Promise<AdminTopicSection> {
+  await db.transaction(async (tx) => {
+    // Held until commit, so a rejection of the topic waits for this change, or this change sees it.
+    const [topic] = await tx.select({ status: topics.status }).from(topics).where(eq(topics.id, topicId)).for("share");
+    if (!topic) throw notFound();
+    if (status === "approved" && topic.status === "rejected") {
+      throw new ApiError("The topic is rejected: approve the topic before its sections.", "CONFLICT");
+    }
+    const updated = await tx
+      .update(sectionTopics)
+      .set({ status, updatedAt: new Date() })
+      .where(and(eq(sectionTopics.topicId, topicId), eq(sectionTopics.sectionId, sectionId)))
+      .returning({ sectionId: sectionTopics.sectionId });
+    if (updated.length === 0) throw new ApiError("That section is not tagged with this topic.", "NOT_FOUND");
+  });
+  const [link] = await sectionLinks(db, [topicId], sectionId);
+  return link!.section;
+}
+
+const notFound = () => new ApiError("There is no topic by that id.", "NOT_FOUND");
+
+async function withSections(db: Db, rows: TopicRow[]): Promise<AdminTopic[]> {
+  const links = await sectionLinks(db, rows.map((row) => row.id));
+  return rows.map((row) => ({
+    id: row.id,
+    slug: row.slug,
+    name: row.name,
+    aliases: row.aliases,
+    description: row.description,
+    categoryId: row.categoryId,
+    status: row.status,
+    proposedBy: row.proposedBy,
+    proposedAt: row.proposedAt?.toISOString() ?? null,
+    note: row.note,
+    updatedAt: row.updatedAt.toISOString(),
+    sections: links.filter((link) => link.topicId === row.id).map((link) => link.section),
+  }));
+}
+
+async function sectionLinks(
+  db: Db,
+  topicIds: string[],
+  sectionId?: string,
+): Promise<{ topicId: string; section: AdminTopicSection }[]> {
+  if (topicIds.length === 0) return [];
+  const rows = await db
+    .select({
+      topicId: sectionTopics.topicId,
+      sectionId: sections.id,
+      sectionTitle: sections.title,
+      startSeconds: sections.startSeconds,
+      endSeconds: sections.endSeconds,
+      videoId: videos.id,
+      videoTitle: videos.title,
+      status: sectionTopics.status,
+      proposedBy: sectionTopics.proposedBy,
+      note: sectionTopics.note,
+    })
+    .from(sectionTopics)
+    .innerJoin(sections, eq(sections.id, sectionTopics.sectionId))
+    .innerJoin(videos, eq(videos.id, sections.videoId))
+    .where(and(inArray(sectionTopics.topicId, topicIds), sectionId ? eq(sectionTopics.sectionId, sectionId) : undefined))
+    .orderBy(sql`${videos.publishedAt} asc nulls last`, asc(videos.id), asc(sections.startSeconds));
+  return rows.map(({ topicId, ...section }) => ({ topicId, section }));
+}

@@ -1,0 +1,32 @@
+meta {
+  name: videos
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{baseUrl}}/admin/videos
+  body: json
+  auth: none
+}
+
+headers {
+  Cookie: {{adminCookie}}
+}
+
+body:json {
+  { "filter": "flagged" }
+}
+
+tests {
+  // Without an admin's session cookie in the environment, every admin function asks for sign-in.
+  test("lists open flags", function () {
+    expect(res.status).to.equal(200);
+    if (res.body.status === "error") {
+      expect(res.body.errorCode).to.be.oneOf(["UNAUTHENTICATED"]);
+      return;
+    }
+    expect(res.body.output.videos).to.be.an("array");
+    expect(res.body.output.flaggedCount).to.be.a("number");
+  });
+}

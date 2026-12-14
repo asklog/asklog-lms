@@ -1,0 +1,80 @@
+.placeholder {
+  display: inline-block;
+  width: 44px;
+  height: 44px;
+}
+
+.root {
+  position: relative;
+}
+
+.trigger {
+  display: inline-flex;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+}
+
+.panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 30;
+  width: 260px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+}
+
+.who {
+  padding: 8px 12px 12px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 8px;
+}
+
+.name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.email {
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 44px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--r-md);
+  background: none;
+  text-align: left;
+}
+
+.item:hover {
+  background: var(--surface-2);
+}
+
+.item:disabled {
+  cursor: progress;
+  color: var(--text-2);
+}
+
+.failure {
+  padding: 0 12px 8px;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--danger);
+}

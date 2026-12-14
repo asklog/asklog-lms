@@ -26,7 +26,7 @@ export const metadata: Metadata = {
 
 /** The swatches: every token but those that only repeat another. */
 const COLOURS = (Object.keys(light) as (keyof Colors)[]).filter(
-  (k) => !["ink", "onInk", "thumb", "dangerSoft", "tealHover"].includes(k),
+  (k) => !["ink", "onInk", "thumb", "dangerSoft", "tealHover", "markTile", "markTrack"].includes(k),
 );
 
 const CONTRAST = [
@@ -75,8 +75,13 @@ const SECTION: Section = {
 
 const QUOTE: Quote = {
   at: 8148,
-  text: "...every request opens a new connection, and Postgres only has so many to give...",
-  terms: ["connection", "postgres"],
+  parts: [
+    { text: "...every request opens a new ", matched: false },
+    { text: "connection", matched: true },
+    { text: ", and ", matched: false },
+    { text: "Postgres", matched: true },
+    { text: " only has so many to give...", matched: false },
+  ],
 };
 
 const SEGMENTS = [

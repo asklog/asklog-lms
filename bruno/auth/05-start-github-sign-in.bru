@@ -1,0 +1,33 @@
+meta {
+  name: auth/sign-in/social github
+  type: http
+  seq: 5
+}
+
+post {
+  url: {{baseUrl}}/auth/sign-in/social
+  body: json
+  auth: none
+}
+
+headers {
+  origin: {{webOrigin}}
+}
+
+body:json {
+  {
+    "provider": "github",
+    "callbackURL": "{{webOrigin}}/courses"
+  }
+}
+
+tests {
+  test("sends the learner to GitHub, coming back to the api", () => {
+    expect(res.status).to.equal(200);
+    const url = res.body.url;
+    expect(url.startsWith("https://github.com/login/oauth/authorize?")).to.equal(true);
+    // The api's public address (API_URL), which GitHub must have as the app's callback.
+    const callback = encodeURIComponent(bru.getEnvVar("apiUrl") + "/auth/callback/github");
+    expect(url).to.include("redirect_uri=" + callback);
+  });
+}

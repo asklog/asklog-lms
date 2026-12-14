@@ -1,0 +1,22 @@
+.heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 24px;
+  margin-bottom: 24px;
+}
+
+.aside {
+  font-size: 15px;
+  color: var(--text-2);
+}
+
+.aside :global(.t-mono) {
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.aside a {
+  color: var(--text);
+}

@@ -10,14 +10,12 @@
  * searchable behind), and if a course uses it, it is flagged for the admin.
  */
 import type { Chapter } from "@asklog-lms/contracts";
-import { and, eq, inArray, isNull, lt, ne, notInArray, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, notInArray, or, sql } from "drizzle-orm";
 import { db as sharedDb, type Db } from "../db/client.js";
-import { channels, ingestRuns, lessons, sections, videos } from "../db/schema.js";
+import { violatesUnique } from "../db/errors.js";
+import { channels, ingestRuns, lessons, progress, sections, videos } from "../db/schema.js";
 import type { ParsedChapter } from "./chapters.js";
-import type { IngestCounts, IngestKind, IngestStore, IngestTrigger } from "./ingest.js";
-
-/** A run still "running" after this long died without finishing (a killed pod). */
-const ABANDONED_AFTER_MS = 2 * 60 * 60 * 1000;
+import type { Availability, IngestCounts, IngestKind, IngestStore, IngestTrigger } from "./ingest.js";
 
 /** Starting a run while another one runs. */
 export class IngestRunActiveError extends Error {
@@ -48,13 +46,14 @@ export function ingestStore(database: () => Db = sharedDb): IngestStore {
 
     async knownVideos(channelExternalId) {
       return database()
-        .select({ externalId: videos.externalId, publishedAt: videos.publishedAt })
+        .select({ externalId: videos.externalId, channelId: channels.externalId, availability: videos.availability })
         .from(videos)
         .innerJoin(channels, eq(channels.id, videos.channelId))
         .where(
           or(
             and(eq(channels.source, "youtube"), eq(channels.externalId, channelExternalId)),
             inArray(videos.id, database().select({ id: lessons.videoId }).from(lessons)),
+            inArray(videos.id, database().select({ id: sections.videoId }).from(sections).innerJoin(lessons, eq(lessons.sectionId, sections.id))),
           ),
         );
     },
@@ -68,57 +67,36 @@ export function ingestStore(database: () => Db = sharedDb): IngestStore {
         if (!channel) throw new Error(`Channel ${channelExternalId} is not stored`);
 
         const stored = await storedVideo(tx, video.externalId);
-        const before = stored?.availability ?? null;
-        // Available needs a length to play (the schema checks it too).
+        if (stored && stored.channelId !== channel.id) throw new Error(`Video ${video.externalId} belongs to another channel`);
         const length = video.durationSeconds ?? stored?.durationSeconds ?? null;
-        const status = video.availability.available && length === null ? ({ available: false, reason: "not_ready" } as const) : video.availability;
-        const unavailable = status.available ? null : { reason: status.reason, since: at };
-        const [row] = await tx
-          .insert(videos)
-          .values({
-            channelId: channel.id,
-            externalId: video.externalId,
-            kind: video.kind,
-            title: video.title,
-            description: video.description,
-            publishedAt: video.publishedAt,
-            // The stored length when the source has none: Postgres checks the
-            // proposed row before it finds the conflict.
-            durationSeconds: length,
-            thumbnailUrl: video.thumbnailUrl,
-            viewCount: video.viewCount,
-            privacyStatus: video.privacyStatus,
-            embeddable: video.embeddable,
-            availability: status.available ? "available" : "unavailable",
-            unavailableReason: unavailable?.reason ?? null,
-            unavailableSince: unavailable?.since ?? null,
-            firstSeenAt: at,
-            lastSeenAt: at,
-            updatedAt: at,
-          })
-          .onConflictDoUpdate({
-            target: videos.externalId,
-            set: {
-              // What the source does not know (null) stays as stored.
-              kind: sql`coalesce(excluded.kind, ${videos.kind})`,
-              durationSeconds: sql`coalesce(excluded.duration_seconds, ${videos.durationSeconds})`,
-              viewCount: sql`coalesce(excluded.view_count, ${videos.viewCount})`,
-              title: sql`excluded.title`,
-              description: sql`excluded.description`,
-              publishedAt: sql`excluded.published_at`,
-              thumbnailUrl: sql`coalesce(excluded.thumbnail_url, ${videos.thumbnailUrl})`,
-              privacyStatus: sql`excluded.privacy_status`,
-              embeddable: sql`excluded.embeddable`,
-              availability: sql`excluded.availability`,
-              unavailableReason: sql`excluded.unavailable_reason`,
-              // Unavailable since it first became so, not since this run.
-              unavailableSince: sql`case when excluded.availability = 'unavailable' then coalesce(${videos.unavailableSince}, excluded.unavailable_since) end`,
-              lastSeenAt: sql`excluded.last_seen_at`,
-              updatedAt: sql`excluded.updated_at`,
-            },
-          })
-          .returning({ id: videos.id });
-        if (before === "available" && !status.available) await withdraw(tx, row!.id, at);
+        const status: Availability = video.availability.available && length === null
+          ? { available: false, reason: "not_ready" }
+          : video.availability;
+        const values = {
+          channelId: channel.id,
+          externalId: video.externalId,
+          kind: video.kind ?? stored?.kind ?? null,
+          title: video.title,
+          description: video.description,
+          publishedAt: video.publishedAt,
+          durationSeconds: length,
+          thumbnailUrl: video.thumbnailUrl ?? stored?.thumbnailUrl ?? null,
+          viewCount: video.viewCount ?? stored?.viewCount ?? null,
+          privacyStatus: video.privacyStatus,
+          embeddable: video.embeddable,
+          availability: status.available ? "available" : "unavailable",
+          unavailableReason: status.available ? null : status.reason,
+          unavailableSince: status.available ? null : stored?.unavailableSince ?? at,
+          lastSeenAt: at,
+          updatedAt: at,
+        } satisfies typeof videos.$inferInsert;
+        if (stored) {
+          await tx.update(videos).set(values).where(eq(videos.id, stored.id));
+          if (stored.availability === "available" && !status.available) await withdraw(tx, stored.id, at);
+        } else {
+          // A racing first load must never be overwritten with a stale decision.
+          await tx.insert(videos).values({ ...values, firstSeenAt: at });
+        }
         return status;
       });
     },
@@ -132,6 +110,8 @@ export function ingestStore(database: () => Db = sharedDb): IngestStore {
           .set({
             availability: "unavailable",
             unavailableReason: reason,
+            ...(reason === "unlisted" && { privacyStatus: "unlisted" as const }),
+            ...(reason === "not_embeddable" && { embeddable: false }),
             unavailableSince: sql`coalesce(${videos.unavailableSince}, ${at.toISOString()}::timestamptz)`,
             updatedAt: at,
           })
@@ -146,7 +126,8 @@ export function ingestStore(database: () => Db = sharedDb): IngestStore {
         const [video] = await tx
           .select({ id: videos.id, durationSeconds: videos.durationSeconds })
           .from(videos)
-          .where(eq(videos.externalId, videoExternalId));
+          .where(eq(videos.externalId, videoExternalId))
+          .for("update");
         if (!video) throw new Error(`Video ${videoExternalId} is not stored`);
 
         const spans = withKnownEnd(chapters, video.durationSeconds);
@@ -202,6 +183,7 @@ export function ingestStore(database: () => Db = sharedDb): IngestStore {
               eq(sections.source, "chapter"),
               eq(sections.status, "proposed"),
               starts.length > 0 ? notInArray(sections.startSeconds, starts) : undefined,
+              sql`not exists (select 1 from ${progress} where ${progress.sectionId} = ${sections.id})`,
               sql`not exists (select 1 from ${lessons} where ${lessons.sectionId} = ${sections.id})`,
             ),
           );
@@ -210,11 +192,10 @@ export function ingestStore(database: () => Db = sharedDb): IngestStore {
     },
 
     async startRun(run: { kind: IngestKind; trigger: IngestTrigger; triggeredBy: string | null }) {
-      const abandoned = new Date(Date.now() - ABANDONED_AFTER_MS);
       await database()
         .update(ingestRuns)
         .set({ status: "failed", finishedAt: sql`now()`, error: "Abandoned: still running after 2 hours" })
-        .where(and(eq(ingestRuns.status, "running"), lt(ingestRuns.startedAt, abandoned)));
+        .where(and(eq(ingestRuns.status, "running"), sql`${ingestRuns.startedAt} < now() - interval '2 hours'`));
       try {
         const [row] = await database()
           .insert(ingestRuns)
@@ -222,7 +203,7 @@ export function ingestStore(database: () => Db = sharedDb): IngestStore {
           .returning({ id: ingestRuns.id });
         return row!.id;
       } catch (error) {
-        if (isUniqueViolation(error, "ingest_runs_one_running_idx")) throw new IngestRunActiveError();
+        if (violatesUnique(error, "ingest_runs_one_running_idx")) throw new IngestRunActiveError();
         throw error;
       }
     },
@@ -236,16 +217,17 @@ export function ingestStore(database: () => Db = sharedDb): IngestStore {
           counts: { ...outcome.counts },
           error: outcome.error,
         })
-        .where(eq(ingestRuns.id, runId));
+        .where(and(eq(ingestRuns.id, runId), eq(ingestRuns.status, "running")));
     },
   };
 }
 
 async function storedVideo(tx: Tx, externalId: string) {
   const [row] = await tx
-    .select({ availability: videos.availability, durationSeconds: videos.durationSeconds })
+    .select()
     .from(videos)
-    .where(eq(videos.externalId, externalId));
+    .where(eq(videos.externalId, externalId))
+    .for("update");
   return row ?? null;
 }
 
@@ -275,13 +257,4 @@ function withKnownEnd(chapters: ParsedChapter[], durationSeconds: number | null)
       ? { ...c, endSeconds: durationSeconds }
       : c,
   );
-}
-
-function isUniqueViolation(error: unknown, constraint: string): boolean {
-  // Drizzle wraps the driver's error as its cause.
-  for (let e: unknown = error; e; e = (e as { cause?: unknown }).cause) {
-    const pg = e as { code?: string; constraint_name?: string };
-    if (pg.code === "23505" && pg.constraint_name === constraint) return true;
-  }
-  return false;
 }

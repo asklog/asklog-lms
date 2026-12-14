@@ -1,0 +1,27 @@
+meta {
+  name: auth/methods
+  type: http
+  seq: 6
+}
+
+get {
+  url: {{baseUrl}}/auth/methods
+  body: none
+  auth: none
+}
+
+headers {
+  origin: {{webOrigin}}
+}
+
+tests {
+  test("says which ways of signing in are on", () => {
+    expect(res.status).to.equal(200);
+    // As the folder runs it: GitHub keys set, no Google keys, links logged.
+    expect(res.body).to.eql({ github: true, google: false, email: true });
+  });
+
+  test("lets the web read it", () => {
+    expect(res.headers["access-control-allow-origin"]).to.equal(bru.getEnvVar("webOrigin"));
+  });
+}

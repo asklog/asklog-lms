@@ -26,6 +26,20 @@
   font-weight: 600;
 }
 
+.narrow {
+  display: none;
+}
+
+@media (max-width: 720px) {
+  .wide {
+    display: none;
+  }
+
+  .narrow {
+    display: block;
+  }
+}
+
 .faded img {
   opacity: 0.35;
   filter: grayscale(1);

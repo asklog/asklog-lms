@@ -9,6 +9,8 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     unstubEnvs: true,
+    // Pages read the sample data; test/api.test.ts turns it off to test the client.
+    env: { NEXT_PUBLIC_SAMPLE_DATA: "1" },
     setupFiles: ["./test/setup.ts"],
     // `pnpm check` runs every package's tests at once, where one can take
     // several seconds under load.

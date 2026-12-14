@@ -1,0 +1,378 @@
+.page {
+  padding-top: 32px;
+  padding-bottom: 96px;
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  grid-template-areas:
+    "hero progress"
+    "modules aside";
+  gap: 40px 20px;
+  align-items: start;
+}
+
+.mobileBar,
+.narrowOnly {
+  display: none;
+}
+
+/* Hero */
+
+.hero {
+  grid-area: hero;
+  display: flex;
+  gap: 28px;
+}
+
+.cover {
+  flex: none;
+  align-self: flex-start;
+  width: 320px;
+}
+
+.heading {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-2);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.breadcrumb a {
+  color: var(--text);
+}
+
+.title {
+  margin-top: 12px;
+}
+
+.goal {
+  margin-top: 16px;
+  color: var(--text-2);
+  font-size: 18px;
+  line-height: 26px;
+}
+
+.stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 24px;
+  margin-top: 16px;
+  color: var(--text-2);
+  font-weight: 400;
+}
+
+.stats + .stats {
+  margin-top: 8px;
+}
+
+/* Progress card */
+
+.progress {
+  grid-area: progress;
+  display: flex;
+  flex-direction: column;
+  padding: 24px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+}
+
+.progressHead {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 16px;
+}
+
+.progressHead h2 {
+  font-family: var(--font-body);
+  font-size: 15px;
+  line-height: 20px;
+}
+
+.percent {
+  color: var(--teal);
+  font-weight: 600;
+}
+
+.count {
+  margin-top: 16px;
+  color: var(--text-2);
+  font-weight: 400;
+}
+
+.note {
+  margin-top: 16px;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.count + .note {
+  margin-top: 12px;
+}
+
+.actionSlot {
+  margin-top: 16px;
+}
+
+.accountError {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.finished {
+  color: var(--teal);
+  font-weight: 600;
+}
+
+/* Modules */
+
+.modules {
+  grid-area: modules;
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+}
+
+.moduleHead {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 16px;
+  padding: 0 4px 14px;
+}
+
+.moduleNumber {
+  margin-right: 8px;
+  color: var(--text-2);
+  font-weight: 400;
+}
+
+.level {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.moduleMeta {
+  flex: none;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.lessons > li + li {
+  border-top: 1px solid var(--line);
+}
+
+.lessons {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+}
+
+/* Aside */
+
+.aside {
+  grid-area: aside;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-left: 20px;
+}
+
+.card {
+  padding: 24px 22px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+}
+
+.card h2 {
+  margin-bottom: 18px;
+  font-family: var(--font-body);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.outcomes {
+  list-style: disc;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-left: 18px;
+  color: var(--text-2);
+  font-size: 14px;
+  line-height: 21px;
+}
+
+@media (max-width: 1100px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "hero" "progress" "modules" "aside";
+    gap: 24px;
+  }
+
+  .aside {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    align-items: start;
+    margin: 16px 0 0;
+  }
+}
+
+@media (max-width: 720px) {
+  .page {
+    padding-top: 0;
+    padding-bottom: 104px;
+  }
+
+  .wideOnly {
+    display: none;
+  }
+
+  .narrowOnly {
+    display: inline;
+  }
+
+  .mobileBar {
+    display: flex;
+    align-items: center;
+    height: 56px;
+    margin: 0 -16px 12px;
+    padding: 0 8px;
+    border-bottom: 1px solid var(--line);
+    background: var(--surface);
+  }
+
+  .back {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    min-height: 44px;
+    padding: 0 8px;
+    font-weight: 600;
+    text-decoration: none;
+  }
+
+  .back svg {
+    width: 16px;
+    height: 16px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .layout {
+    gap: 20px;
+  }
+
+  .hero {
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .cover {
+    width: 100%;
+  }
+
+  .breadcrumb {
+    display: none;
+  }
+
+  .title {
+    margin-top: 0;
+    font-size: 26px;
+    line-height: 32px;
+  }
+
+  .goal {
+    margin-top: 10px;
+    font-size: 15px;
+    line-height: 22px;
+  }
+
+  .stats {
+    gap: 4px 10px;
+    margin-top: 12px;
+    font-size: 12px;
+  }
+
+  .progress {
+    padding: 16px 16px 20px;
+  }
+
+  .progressHead {
+    margin-bottom: 12px;
+  }
+
+  .count,
+  .note {
+    margin-top: 12px;
+  }
+
+  /* The action sticks to the bottom of the screen. */
+  .actionSlot {
+    position: fixed;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 10;
+    margin: 0;
+    padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+    border-top: 1px solid var(--line);
+    background: var(--bg);
+  }
+
+  /* Whatever gets focus scrolls clear of the fixed action. */
+  :global(html):has(.actionSlot) {
+    scroll-padding-bottom: calc(88px + env(safe-area-inset-bottom));
+  }
+
+  .modules {
+    gap: 20px;
+  }
+
+  .moduleHead {
+    padding: 0 2px 10px;
+  }
+
+  .moduleHead h2 {
+    font-size: 17px;
+    line-height: 22px;
+  }
+
+  .moduleNumber {
+    margin-right: 6px;
+    color: var(--text);
+    font-family: var(--font-display);
+    font-size: 17px;
+    font-weight: 600;
+  }
+
+  .moduleMeta {
+    font-size: 11px;
+  }
+
+  .aside {
+    grid-template-columns: minmax(0, 1fr);
+    margin: 0;
+  }
+}

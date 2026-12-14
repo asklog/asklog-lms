@@ -1,0 +1,57 @@
+.page {
+  padding-block: 48px 96px;
+}
+
+.lede {
+  margin-top: 12px;
+  max-width: 640px;
+  font-size: 18px;
+  line-height: 26px;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 40px;
+}
+
+/* The same space above the "no courses yet" panel as above the grid it stands in for. */
+.empty {
+  margin-top: 40px;
+}
+
+.grid > li {
+  display: flex;
+}
+
+.grid > li > * {
+  flex: 1;
+}
+
+.placeholder {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+@media (max-width: 1100px) {
+  .grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .page {
+    padding-top: 24px;
+  }
+
+  .grid {
+    grid-template-columns: minmax(0, 1fr);
+    margin-top: 24px;
+  }
+
+  .empty {
+    margin-top: 24px;
+  }
+}

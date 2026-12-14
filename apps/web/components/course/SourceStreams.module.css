@@ -1,0 +1,70 @@
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 0;
+  list-style: none;
+}
+
+.item {
+  position: relative;
+  display: flex;
+  gap: 12px;
+}
+
+.thumb {
+  width: 80px;
+  margin-top: 4px;
+}
+
+.text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.title {
+  font-size: 13px;
+  line-height: 20px;
+  text-decoration: none;
+}
+
+.title:hover {
+  text-decoration: underline;
+}
+
+/* The whole row is the link's target: a one-line title alone is under 44 px. */
+.title::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.ribbon {
+  position: relative;
+  height: 6px;
+  margin: 8px 0 6px;
+  border-radius: 3px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+}
+
+/* At least 10 px wide so a short section still reads as a span. */
+.span {
+  position: absolute;
+  top: -3px;
+  min-width: 10px;
+  height: 10px;
+  border-radius: 5px;
+  border: 1.5px solid var(--text);
+  background: var(--amber);
+  transform: translateX(-2px);
+}
+
+.meta {
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 16px;
+}

@@ -6,6 +6,9 @@
   "compilerOptions": {
     "rootDir": "src",
     "outDir": "dist",
+    // An app, not a library: nothing imports its types, and better-auth's
+    // inferred types cannot be named in a declaration file.
+    "declaration": false,
     "types": ["node"]
   },
   "include": ["src"]

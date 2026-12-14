@@ -87,6 +87,21 @@ export const courseSummarySchema = z.object({
 });
 export type CourseSummary = z.infer<typeof courseSummarySchema>;
 
+/**
+ * What a video is about, from its own sections rather than its YouTube title
+ * and description (a channel often reuses those for every stream).
+ */
+export const videoDigestSchema = z.object({
+  /** Its most distinctive topics: on many of its sections, and on few other videos. Up to three. */
+  topics: z.array(topicRefSchema),
+  /**
+   * Titles of its longest sections on those topics, in the order they play;
+   * with no public topics yet, of its longest visible sections. Up to three.
+   */
+  highlights: z.array(z.string()),
+});
+export type VideoDigest = z.infer<typeof videoDigestSchema>;
+
 // catalog/search --------------------------------------------------------------
 
 export const searchInputSchema = z.object({
@@ -154,6 +169,12 @@ export const topicOutputSchema = z.object({
     lastCoveredAt: isoTime.nullable(),
   }),
   prerequisites: z.array(topicRefSchema),
+  /**
+   * Every visible video with a section on the topic, newest first, with how
+   * many of its sections are on the topic (`stats.videos` of them). Optional
+   * for clients: an api from before it was added does not send it.
+   */
+  streams: z.array(videoSummarySchema.extend({ sectionCount: z.number() })).optional(),
   /** "Learn it in order": sections on the topic's ladder, first to last. */
   ladder: z.array(sectionSummarySchema),
   /** The topic's visible sections, newest video first: one page of them (`stats.sections` in all). */
@@ -231,11 +252,29 @@ export const videoOutputSchema = z.object({
   video: videoSummarySchema.extend({
     description: z.string(),
     chapters: z.array(z.object({ title: z.string(), startSeconds: z.number(), endSeconds: z.number() })),
+    digest: videoDigestSchema,
   }),
   /** Its visible sections, in order. */
   sections: z.array(sectionSummarySchema),
 });
 export type VideoOutput = z.infer<typeof videoOutputSchema>;
+
+// catalog/section -------------------------------------------------------------
+
+/** The section's id in the catalog. */
+export const sectionInputSchema = z.object({ id: z.uuid() });
+export type SectionInput = z.input<typeof sectionInputSchema>;
+
+export const sectionOutputSchema = z.object({
+  /** The section, with its video and topics. */
+  section: sectionSummarySchema,
+  /** The visible sections just before and after it in its video, by start; null at either end. */
+  previous: sectionSummarySchema.nullable(),
+  next: sectionSummarySchema.nullable(),
+  /** The section's transcript as plain text, without times; null when it has none. */
+  transcript: z.string().nullable(),
+});
+export type SectionOutput = z.infer<typeof sectionOutputSchema>;
 
 // catalog/stats ---------------------------------------------------------------
 
@@ -262,7 +301,7 @@ export type VideosInput = z.input<typeof videosInputSchema>;
 
 export const videosOutputSchema = z.object({
   /** Visible videos, newest first, each with how many visible sections it has. */
-  videos: z.array(videoSummarySchema.extend({ sectionCount: z.number() })),
+  videos: z.array(videoSummarySchema.extend({ sectionCount: z.number(), digest: videoDigestSchema })),
   page: pageSchema,
 });
 export type VideosOutput = z.infer<typeof videosOutputSchema>;

@@ -33,7 +33,8 @@ const monoFont = localFont({
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
-  ...pageMetadata({ path: "/" }),
+  // Each page names its own address (canonical, og:url); none is inherited.
+  ...pageMetadata({}),
   title: { default: SITE_NAME, template: `%s · ${SITE_NAME}` },
   applicationName: SITE_NAME,
 };

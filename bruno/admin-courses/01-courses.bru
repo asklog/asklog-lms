@@ -1,0 +1,31 @@
+meta {
+  name: courses
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{baseUrl}}/admin/courses
+  body: json
+  auth: none
+}
+
+headers {
+  Cookie: {{adminCookie}}
+}
+
+body:json {
+  {}
+}
+
+tests {
+  // Without an admin's session cookie in the environment, every admin function asks for sign-in.
+  test("lists every course, drafts too", function () {
+    expect(res.status).to.equal(200);
+    if (res.body.status === "error") {
+      expect(res.body.errorCode).to.equal("UNAUTHENTICATED");
+      return;
+    }
+    expect(res.body.output.courses).to.be.an("array");
+  });
+}

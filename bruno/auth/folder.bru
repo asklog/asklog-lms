@@ -1,0 +1,28 @@
+meta {
+  name: auth
+}
+
+docs {
+  Sign-in through better-auth under /auth: GitHub, Google, or a link sent by
+  email. Run in order against a local api (`pnpm dev:api`, which signs in
+  without any secrets and logs each emailed link instead of sending it):
+
+  - signed out, the session is null;
+  - an emailed link is sent for a page on the web, and refused for another
+    site or from another origin;
+  - GitHub sign-in starts with the api's own callback URL (needs
+    GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET; any values do).
+  - the api says which ways of signing in are on, so the sign-in page offers
+    only those.
+
+  From bruno/:
+
+    GITHUB_CLIENT_ID=x GITHUB_CLIENT_SECRET=x pnpm dev:api   # in another shell
+    pnpm dlx @usebruno/cli run auth --env local
+
+  An address gets 3 links and a client 5 every 10 minutes, so a fourth run
+  within that window is refused with 429.
+
+  Following an emailed link, the cookie it sets, sign-out and the admin role
+  are covered by apps/api/test/auth.test.ts.
+}

@@ -3,7 +3,7 @@
 }
 
 @media (max-width: 720px) {
-  :global(body) {
+  :global(body:has(.bar)) {
     padding-bottom: calc(64px + env(safe-area-inset-bottom));
   }
 

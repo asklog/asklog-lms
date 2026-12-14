@@ -1,0 +1,28 @@
+meta {
+  name: invalid input
+  type: http
+  seq: 7
+}
+
+post {
+  url: {{baseUrl}}/admin/topic-update
+  body: json
+  auth: none
+}
+
+headers {
+  Cookie: {{adminCookie}}
+}
+
+body:json {
+  { "topicId": "{{topicId}}" }
+}
+
+tests {
+  // Who may call is checked first: signed out, this is UNAUTHENTICATED.
+  test("refuses a change with neither name nor status", function () {
+    expect(res.status).to.equal(200);
+    expect(res.body.status).to.equal("error");
+    expect(res.body.errorCode).to.be.oneOf(["INVALID_INPUT", "UNAUTHENTICATED"]);
+  });
+}

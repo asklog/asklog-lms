@@ -105,9 +105,10 @@ jobs:
     needs: [source, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # The `production` environment only runs on main, waits for a maintainer
-    # to approve each deploy, and holds the one key that may write `deploy`
-    # (its ruleset blocks everyone else, including this job's GITHUB_TOKEN).
+    # The `production` environment only runs on main and holds the one key
+    # that may write `deploy` (its ruleset blocks everyone else, including
+    # this job's GITHUB_TOKEN). It has no required reviewers: what reaches
+    # main has already been reviewed, so a merge deploys by itself.
     # deployment/README.md, "Who can write deploy".
     environment:
       name: production
@@ -124,18 +125,13 @@ jobs:
           # Full history: promote.sh checks the deployed commit is an ancestor.
           fetch-depth: 0
           persist-credentials: false
-      - name: Use the deploy key for git
-        env:
-          DEPLOY_BRANCH_KEY: ${{ secrets.DEPLOY_BRANCH_KEY }}
+      - name: Point git at the deploy branch over SSH
         run: |
           set -euo pipefail
-          key="$RUNNER_TEMP/deploy_key"
-          install -m 600 /dev/null "$key"
-          printf '%s\n' "$DEPLOY_BRANCH_KEY" > "$key"
           # GitHub's published host key (api.github.com/meta), so the push
           # never trusts an unverified host.
           echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > "$RUNNER_TEMP/known_hosts"
-          git config core.sshCommand "ssh -i $key -o IdentitiesOnly=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts -o StrictHostKeyChecking=yes"
+          git config core.sshCommand "ssh -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts -o StrictHostKeyChecking=yes"
           git remote set-url origin "git@github.com:$GITHUB_REPOSITORY.git"
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -143,8 +139,18 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Promote
+        env:
+          DEPLOY_BRANCH_KEY: ${{ secrets.DEPLOY_BRANCH_KEY }}
         run: |
           set -euo pipefail
+          # The deploy key lives only in an ssh-agent owned by this shell: it
+          # is loaded straight from the environment and never touches disk.
+          # The agent starts, and its cleanup is registered, before the key
+          # is loaded, so it stops however this step ends.
+          eval "$(ssh-agent -s)" > /dev/null
+          trap 'ssh-agent -k > /dev/null' EXIT
+          ssh-add -q - <<< "$DEPLOY_BRANCH_KEY"
+          unset DEPLOY_BRANCH_KEY
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           pinned() {

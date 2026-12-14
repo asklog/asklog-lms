@@ -91,10 +91,11 @@ Scopes name the app or package a change touches, such as `web` or `api`. For exa
 
 Pull requests are welcome. Fork the repo, make your change on a branch, and open a pull request against `main`.
 
+- Pull requests must target `main`. Pull requests against any other branch are closed without review.
 - `main` is protected: every change goes through a pull request, and nothing is pushed to it directly.
 - Pull requests are squash merged, so each one lands on `main` as a single commit named after the pull request.
-- Run `pnpm check` before you open one.
-- GitHub Actions workflows from forks only run after a maintainer approves them.
+- Run `pnpm check` (typecheck, lint, test, build) before you open one: GitHub Actions is used for deployment only, so pull requests run no checks.
+- The `deploy` branch is written only by the deploy workflow after a merge to `main`; nobody else can push to it or merge into it.
 
 ## Security
 

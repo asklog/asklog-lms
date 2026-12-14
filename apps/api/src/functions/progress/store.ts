@@ -48,23 +48,28 @@ export async function findPlayableLesson(db: Db, lessonId: string): Promise<Play
   return row;
 }
 
-/** Records what the learner did in a lesson, and that it is the lesson to resume. */
+/**
+ * Records what the learner did in a lesson, and that it is the lesson to
+ * resume. Done is set to the state asked for (setting it twice is the same as
+ * once); the place and the lesson to resume are the last write's. Returns
+ * whether the lesson is done, as stored.
+ */
 export async function saveLessonProgress(
   db: Db,
   userId: string,
   lesson: PlayableLesson,
   change: { completed?: boolean; positionSeconds?: number },
-): Promise<void> {
+): Promise<{ completed: boolean }> {
   const now = new Date();
   const set = {
     updatedAt: now,
     ...(change.completed !== undefined && { completedAt: change.completed ? now : null }),
     ...(change.positionSeconds !== undefined && { positionSeconds: change.positionSeconds }),
   };
-  await db.transaction(async (tx) => {
+  return db.transaction(async (tx) => {
     const insert = tx.insert(progress).values({ userId, sectionId: lesson.sectionId, videoId: lesson.videoId, ...set });
     // The unique indexes are partial: one per section, one per whole video.
-    await (lesson.sectionId
+    const [stored] = await (lesson.sectionId
       ? insert.onConflictDoUpdate({
           target: [progress.userId, progress.sectionId],
           targetWhere: sql`section_id is not null`,
@@ -74,7 +79,8 @@ export async function saveLessonProgress(
           target: [progress.userId, progress.videoId],
           targetWhere: sql`video_id is not null`,
           set,
-        }));
+        })
+    ).returning({ completedAt: progress.completedAt });
     await tx
       .insert(courseEnrollments)
       .values({ userId, courseId: lesson.courseId, lastLessonId: lesson.id, updatedAt: now })
@@ -82,6 +88,7 @@ export async function saveLessonProgress(
         target: [courseEnrollments.userId, courseEnrollments.courseId],
         set: { lastLessonId: lesson.id, updatedAt: now },
       });
+    return { completed: stored!.completedAt !== null };
   });
 }
 

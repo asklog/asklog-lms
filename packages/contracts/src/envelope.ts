@@ -19,6 +19,8 @@ export const API_ERROR_CODES = [
   "NOT_FOUND",
   /** The input does not match the function's schema; `errorMessage` says where. */
   "INVALID_INPUT",
+  /** The change clashes with the record's current state (a name taken, a parent rejected); read it again first. */
+  "CONFLICT",
   /** There is no function by that name. */
   "UNKNOWN_FUNCTION",
   /** Too many calls of this function in the last minute: wait, then call again. */

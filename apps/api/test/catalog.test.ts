@@ -9,20 +9,21 @@ import type {
   CoursesOutput,
   Envelope,
   SearchOutput,
+  SectionOutput,
   StatsOutput,
   TopicOutput,
   TopicsOutput,
   VideoOutput,
   VideosOutput,
 } from "@asklog-lms/contracts";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { seed } from "../scripts/sample-data.js";
 import { createApp } from "../src/app.js";
-import { resetStats } from "../src/catalog/read.js";
+import { getSection, resetStats } from "../src/catalog/read.js";
 import { resetBudgets } from "../src/core/budget.js";
 import { db } from "../src/db/client.js";
-import { sections, videos } from "../src/db/schema.js";
+import { sectionTopics, sections, topics, videos } from "../src/db/schema.js";
 import { functions } from "../src/functions/index.js";
 import { useTestDatabase } from "./helpers/database.js";
 
@@ -187,6 +188,26 @@ describe("catalog/topics and catalog/topic", () => {
     ]);
   });
 
+  it("lists every stream behind a topic, beyond the page of sections, newest first", async () => {
+    // Tag a section of a second stream with the topic for this test.
+    const [clients] = await db().select({ id: sections.id }).from(sections).where(eq(sections.title, '"Too many clients" under a load test'));
+    const [kubernetes] = await db().select({ id: topics.id }).from(topics).where(eq(topics.slug, "kubernetes"));
+    await db().insert(sectionTopics).values({ sectionId: clients!.id, topicId: kubernetes!.id, status: "approved" });
+    try {
+      const out = await ok<TopicOutput>("topic", { slug: "kubernetes", limit: 1 });
+      expect(out.sections).toHaveLength(1);
+      expect(out.streams!.map((v) => [v.externalId, v.sectionCount])).toEqual([
+        ["sample00002", 1],
+        ["sample00001", 2],
+      ]);
+      expect(out.streams).toHaveLength(out.stats.videos);
+      // Read together, so they always agree.
+      expect(out.streams!.reduce((n, v) => n + v.sectionCount, 0)).toBe(out.stats.sections);
+    } finally {
+      await db().delete(sectionTopics).where(and(eq(sectionTopics.sectionId, clients!.id), eq(sectionTopics.topicId, kubernetes!.id)));
+    }
+  });
+
   it("does not show a proposed topic, or one that does not exist", async () => {
     expect(await call("topic", { slug: "code-review-agents" })).toMatchObject({ status: "error", errorCode: "NOT_FOUND" });
     expect(await call("topic", { slug: "nope" })).toMatchObject({ status: "error", errorCode: "NOT_FOUND" });
@@ -284,6 +305,72 @@ describe("catalog/video", () => {
   });
 });
 
+describe("catalog/section", () => {
+  async function sectionId(title: string): Promise<string> {
+    const [row] = await db().select({ id: sections.id }).from(sections).where(eq(sections.title, title));
+    return row!.id;
+  }
+
+  it("answers a section with its video, topics and the sections around it in its stream", async () => {
+    const install = await ok<SectionOutput>("section", { id: await sectionId("Installing k3s on an arm64 server") });
+    expect(install.section).toMatchObject({
+      title: "Installing k3s on an arm64 server",
+      startSeconds: 15 * 60,
+      endSeconds: 32 * 60,
+      video: { externalId: "sample00001", durationSeconds: 4 * 3600 + 12 * 60 + 5 },
+      topics: [{ slug: "k3s" }, { slug: "kubernetes" }],
+    });
+    expect(install.previous).toBeNull();
+    expect(install.transcript).toBe(
+      "so k3s is a whole kubernetes in one binary, we install it with the script and pin the version",
+    );
+    expect(install.next).toMatchObject({ title: "Argo CD sync: pulling the deploy branch", topics: [{ slug: "argo-cd" }, { slug: "kubernetes" }] });
+
+    const argo = await ok<SectionOutput>("section", { id: await sectionId("Argo CD sync: pulling the deploy branch") });
+    expect(argo.previous?.title).toBe("Installing k3s on an arm64 server");
+    expect(argo.next).toBeNull();
+
+    // A uuid in capitals is the same section, answered with the catalog's own id.
+    const id = await sectionId("Argo CD sync: pulling the deploy branch");
+    const upper = await ok<SectionOutput>("section", { id: id.toUpperCase() });
+    expect(upper.section.id).toBe(id);
+    expect(upper.previous?.title).toBe("Installing k3s on an arm64 server");
+  });
+
+  it("reads the section and its neighbours from one snapshot", async () => {
+    const id = await sectionId("Installing k3s on an arm64 server");
+    const hide = (excluded: boolean) => db().update(videos).set({ excluded }).where(eq(videos.externalId, "sample00001"));
+    try {
+      // The video is withdrawn after the section is read, before its neighbours are.
+      const out = await getSection({ id }, async () => {
+        await hide(true);
+      });
+      expect(out.section.id).toBe(id);
+      expect(out.next?.title).toBe("Argo CD sync: pulling the deploy branch");
+      // Read again, the withdrawal shows: the section is gone, not half there.
+      expect(await call("section", { id })).toMatchObject({ status: "error", errorCode: "NOT_FOUND" });
+    } finally {
+      await hide(false);
+    }
+  });
+
+  it("leaves out sections not approved, as the section itself and as a neighbour", async () => {
+    const clients = await ok<SectionOutput>("section", { id: await sectionId('"Too many clients" under a load test') });
+    // The stream's other section is only proposed.
+    expect(clients.next).toBeNull();
+    const proposed = await sectionId("Letting Claude and Codex review each other");
+    expect(await call("section", { id: proposed })).toMatchObject({ status: "error", errorCode: "NOT_FOUND" });
+  });
+
+  it("refuses an id that is not one, and says NOT_FOUND for one that does not exist", async () => {
+    expect(await call("section", { id: "install-k3s" })).toMatchObject({ status: "error", errorCode: "INVALID_INPUT" });
+    expect(await call("section", { id: "00000000-0000-4000-8000-000000000000" })).toMatchObject({
+      status: "error",
+      errorCode: "NOT_FOUND",
+    });
+  });
+});
+
 describe("a video viewers may not see", () => {
   const hidden = "sample00001";
   const states = {
@@ -313,6 +400,7 @@ describe("a video viewers may not see", () => {
   for (const [state, change] of Object.entries(states)) {
     it(`leaves no trace of an ${state} video on any path`, async () => {
       const [video] = await db().select({ id: videos.id }).from(videos).where(eq(videos.externalId, hidden));
+      const [section] = await db().select({ id: sections.id }).from(sections).where(eq(sections.videoId, video!.id));
       // Visible first, so each path below is known to reach it.
       expect(await raw("search", { query: "argo or k3s" })).toContain(hidden);
 
@@ -325,6 +413,7 @@ describe("a video viewers may not see", () => {
         courses: await raw("courses", {}),
         course: await raw("course", { slug: "ship-to-k3s" }),
         video: await raw("video", { id: video!.id }),
+        section: await raw("section", { id: section!.id }),
         videos: await raw("videos", {}),
         "videos live": await raw("videos", { kind: "live" }),
       };
@@ -334,6 +423,7 @@ describe("a video viewers may not see", () => {
         expect(text, path).not.toContain("Deploying a Next.js app to k3s with Argo CD");
       }
       expect(JSON.parse(answers.video)).toMatchObject({ status: "error", errorCode: "NOT_FOUND" });
+      expect(JSON.parse(answers.section)).toMatchObject({ status: "error", errorCode: "NOT_FOUND" });
 
       await db().update(videos).set(visibleAgain).where(eq(videos.externalId, hidden));
     });
@@ -413,6 +503,54 @@ describe("catalog/stats and catalog/videos", () => {
       ["sample00001", "live", 2],
     ]);
     expect(out.page).toEqual({ limit: 20, offset: 0, hasMore: false });
+  });
+
+  it("says what each video is about from its own sections, not its YouTube text", async () => {
+    const { videos } = await ok<VideosOutput>("videos", { kind: "live" });
+    const k3s = videos.find((v) => v.externalId === "sample00001")!;
+    // Kubernetes is on both of its sections; each topic is on no other stream.
+    expect(k3s.digest.topics.map((t) => t.slug)).toEqual(["kubernetes", "argo-cd", "k3s"]);
+    expect(k3s.digest.highlights).toEqual(["Installing k3s on an arm64 server", "Argo CD sync: pulling the deploy branch"]);
+    // The proposed section is not a highlight.
+    const agents = videos.find((v) => v.externalId === "sample00002")!;
+    expect(agents.digest.highlights).toEqual(['"Too many clients" under a load test']);
+
+    const one = await ok<VideoOutput>("video", { id: k3s.id });
+    expect(one.video.digest).toEqual(k3s.digest);
+  });
+
+  it("still names highlights for a stream whose tags are all under review", async () => {
+    const [k3s] = await db().select({ id: videos.id }).from(videos).where(eq(videos.externalId, "sample00001"));
+    const own = await db().select({ id: sections.id }).from(sections).where(eq(sections.videoId, k3s!.id));
+    const tags = await db().select().from(sectionTopics).where(inArray(sectionTopics.sectionId, own.map((s) => s.id)));
+    await db().update(sectionTopics).set({ status: "proposed" }).where(inArray(sectionTopics.sectionId, own.map((s) => s.id)));
+    try {
+      const { videos: list } = await ok<VideosOutput>("videos", { kind: "live" });
+      const digest = list.find((v) => v.externalId === "sample00001")!.digest;
+      expect(digest.topics).toEqual([]);
+      expect(digest.highlights).toEqual(["Installing k3s on an arm64 server", "Argo CD sync: pulling the deploy branch"]);
+    } finally {
+      for (const tag of tags) {
+        await db()
+          .update(sectionTopics)
+          .set({ status: tag.status })
+          .where(and(eq(sectionTopics.sectionId, tag.sectionId), eq(sectionTopics.topicId, tag.topicId)));
+      }
+    }
+  });
+
+  it("weighs a topic by how few videos share it", async () => {
+    // Tag the agents stream's section with Kubernetes too: it is now on both streams, so it weighs less.
+    const [clients] = await db().select({ id: sections.id }).from(sections).where(eq(sections.title, '"Too many clients" under a load test'));
+    const [kubernetes] = await db().select({ id: topics.id }).from(topics).where(eq(topics.slug, "kubernetes"));
+    await db().insert(sectionTopics).values({ sectionId: clients!.id, topicId: kubernetes!.id, status: "approved" });
+    try {
+      const { videos } = await ok<VideosOutput>("videos", { kind: "live" });
+      const agents = videos.find((v) => v.externalId === "sample00002")!;
+      expect(agents.digest.topics.map((t) => t.slug)).toEqual(["postgres-connections", "kubernetes"]);
+    } finally {
+      await db().delete(sectionTopics).where(and(eq(sectionTopics.sectionId, clients!.id), eq(sectionTopics.topicId, kubernetes!.id)));
+    }
   });
 
   it("filters by kind and pages", async () => {

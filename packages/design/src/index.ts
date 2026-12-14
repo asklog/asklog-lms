@@ -41,6 +41,9 @@ export const light = {
   onInk: "#F6F5F1",
   /** Behind a thumbnail while it loads. */
   thumb: "#1A1E22",
+  /** The logo's tile and progress track: an ink tile on light grounds, a paper one on dark. */
+  markTile: "#16181B",
+  markTrack: "#2A2F34",
 };
 
 export const dark: typeof light = {
@@ -65,6 +68,8 @@ export const dark: typeof light = {
   ink: "#ECEDE9",
   onInk: "#0F1113",
   thumb: "#0A0C0E",
+  markTile: "#F6F5F1",
+  markTrack: "#E2DFD7",
 };
 
 export type Colors = typeof light;

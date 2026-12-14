@@ -89,6 +89,35 @@ spec:
                 secretKeyRef:
                   name: asklog-lms-postgres-app
                   key: password
+            # Sign-in (deployment/SETUP.md, "Sign-in"). The Secret and each key
+            # are optional: what is missing turns that way of signing in off
+            # rather than stopping the api.
+            - name: API_URL
+              value: https://learn-api.asklog.ai
+            - name: WEB_URL
+              value: https://learn.asklog.ai
+            - name: AUTH_SECRET
+              valueFrom:
+                secretKeyRef: { name: asklog-lms-auth, key: auth-secret, optional: true }
+            - name: GITHUB_CLIENT_ID
+              valueFrom:
+                secretKeyRef: { name: asklog-lms-auth, key: github-client-id, optional: true }
+            - name: GITHUB_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef: { name: asklog-lms-auth, key: github-client-secret, optional: true }
+            - name: GOOGLE_CLIENT_ID
+              valueFrom:
+                secretKeyRef: { name: asklog-lms-auth, key: google-client-id, optional: true }
+            - name: GOOGLE_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef: { name: asklog-lms-auth, key: google-client-secret, optional: true }
+            - name: RESEND_API_KEY
+              valueFrom:
+                secretKeyRef: { name: asklog-lms-auth, key: resend-api-key, optional: true }
+            # Comma-separated; these accounts are admins, every other one a learner.
+            - name: ADMIN_EMAILS
+              valueFrom:
+                secretKeyRef: { name: asklog-lms-auth, key: admin-emails, optional: true }
           resources:
             requests:
               cpu: 50m

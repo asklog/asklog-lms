@@ -11,6 +11,8 @@ interface SearchFieldProps {
   variant?: "hero" | "bar";
   defaultValue?: string;
   placeholder?: string;
+  /** The placeholder on a phone, where the long one would be cut off. */
+  placeholderShort?: string;
   /** Called instead of navigating to /search. */
   onSearch?: (query: string) => void;
   autoFocus?: boolean;
@@ -27,6 +29,7 @@ export function SearchField({
   variant = "bar",
   defaultValue = "",
   placeholder = "Search any topic",
+  placeholderShort,
   onSearch,
   autoFocus,
   className,
@@ -35,6 +38,7 @@ export function SearchField({
   const router = useRouter();
   const input = useRef<HTMLInputElement>(null);
   const [value, setValue] = useState(defaultValue);
+  const narrow = useNarrow(placeholderShort !== undefined);
 
   useEffect(() => setValue(defaultValue), [defaultValue]);
 
@@ -78,7 +82,7 @@ export function SearchField({
         name="q"
         value={value}
         onChange={(e) => setValue(e.target.value)}
-        placeholder={placeholder}
+        placeholder={narrow && placeholderShort ? placeholderShort : placeholder}
         aria-label="Search any topic"
         autoComplete="off"
         enterKeyHint="search"
@@ -108,4 +112,18 @@ export function SearchField({
       ) : null}
     </form>
   );
+}
+
+/** Whether the window is phone width; only listens when asked to. */
+function useNarrow(listen: boolean): boolean {
+  const [narrow, setNarrow] = useState(false);
+  useEffect(() => {
+    if (!listen) return;
+    const query = window.matchMedia("(max-width: 720px)");
+    const update = () => setNarrow(query.matches);
+    update();
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, [listen]);
+  return narrow;
 }

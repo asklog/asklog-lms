@@ -1,0 +1,112 @@
+/**
+ * The streamer's admin (`admin/*`). Only an admin account may call these;
+ * the api checks it on every call, whatever the web app shows.
+ *
+ * Topic review: the enrichment agents propose topics and tag sections with
+ * them; the streamer approves, rejects or renames each topic, and approves or
+ * rejects each section's tag on its own. Times are ISO 8601 strings; spans
+ * are whole seconds from the start of the video.
+ */
+import { z } from "zod";
+import { REVIEW_STATUSES, USER_ROLES } from "./catalog.js";
+import { PAGE_OFFSET_MAX, pageSchema } from "./catalog-api.js";
+
+const id = z.uuid();
+const isoTime = z.iso.datetime();
+/** What a review sets: back to `proposed` is not a decision. */
+const decision = z.enum(["approved", "rejected"]);
+
+export const ADMIN_TOPICS_PAGE_SIZE_DEFAULT = 50;
+export const ADMIN_TOPICS_PAGE_SIZE_MAX = 200;
+export const TOPIC_NAME_MAX = 80;
+
+// admin/session ---------------------------------------------------------------
+
+/** `admin/session`: the signed-in admin, so the web app can tell before it shows the admin. */
+export const adminSessionInput = z.object({});
+export const adminSessionOutput = z.object({ id: z.string(), role: z.enum(USER_ROLES) });
+export type AdminSessionOutput = z.infer<typeof adminSessionOutput>;
+
+// admin/topics ----------------------------------------------------------------
+
+/** `admin/topics`: topics with every section tagged with them, newest proposal first. */
+export const adminTopicsInput = z.object({
+  /** Only topics in this state; all when absent. */
+  status: z.enum(REVIEW_STATUSES).optional(),
+  limit: z.number().int().min(1).max(ADMIN_TOPICS_PAGE_SIZE_MAX).default(ADMIN_TOPICS_PAGE_SIZE_DEFAULT),
+  offset: z.number().int().min(0).max(PAGE_OFFSET_MAX).default(0),
+});
+export type AdminTopicsInput = z.input<typeof adminTopicsInput>;
+/** The input with its defaults filled in, as a function receives it. */
+export type AdminTopicsQuery = z.infer<typeof adminTopicsInput>;
+
+/** A section's tag with a topic, reviewed apart from the topic itself. */
+export const adminTopicSectionSchema = z.object({
+  sectionId: id,
+  sectionTitle: z.string(),
+  startSeconds: z.number(),
+  /** Null: plays to the end of the video. */
+  endSeconds: z.number().nullable(),
+  videoId: id,
+  videoTitle: z.string(),
+  status: z.enum(REVIEW_STATUSES),
+  proposedBy: z.string().nullable(),
+  note: z.string().nullable(),
+});
+export type AdminTopicSection = z.infer<typeof adminTopicSectionSchema>;
+
+export const adminTopicSchema = z.object({
+  id,
+  slug: z.string(),
+  name: z.string(),
+  /** Earlier names, kept on a rename. */
+  aliases: z.array(z.string()),
+  description: z.string().nullable(),
+  categoryId: id.nullable(),
+  status: z.enum(REVIEW_STATUSES),
+  /** An agent ("claude", "codex") or "streamer". */
+  proposedBy: z.string().nullable(),
+  proposedAt: isoTime.nullable(),
+  note: z.string().nullable(),
+  updatedAt: isoTime,
+  /** By where they start: video, then start time. */
+  sections: z.array(adminTopicSectionSchema),
+});
+export type AdminTopic = z.infer<typeof adminTopicSchema>;
+
+export const adminTopicsOutput = z.object({ topics: z.array(adminTopicSchema), page: pageSchema });
+export type AdminTopicsOutput = z.infer<typeof adminTopicsOutput>;
+
+// admin/topic-update ----------------------------------------------------------
+
+/**
+ * `admin/topic-update`: renames a topic, approves or rejects it, or both.
+ * A rename keeps the old name in `aliases`. No two topics that are not
+ * rejected may share a name, ignoring case: a clash is `CONFLICT`.
+ */
+export const adminTopicUpdateInput = z
+  .object({
+    topicId: id,
+    name: z.string().trim().min(1).max(TOPIC_NAME_MAX).optional(),
+    status: decision.optional(),
+  })
+  .strict()
+  .refine((input) => input.name !== undefined || input.status !== undefined, {
+    message: "Send a name, a status or both",
+  });
+export type AdminTopicUpdateInput = z.infer<typeof adminTopicUpdateInput>;
+
+export const adminTopicUpdateOutput = adminTopicSchema;
+
+// admin/topic-section-update --------------------------------------------------
+
+/**
+ * `admin/topic-section-update`: approves or rejects one section's tag with a
+ * topic. A tag cannot be approved while its topic is rejected: `CONFLICT`.
+ */
+export const adminTopicSectionUpdateInput = z
+  .object({ topicId: id, sectionId: id, status: decision })
+  .strict();
+export type AdminTopicSectionUpdateInput = z.infer<typeof adminTopicSectionUpdateInput>;
+
+export const adminTopicSectionUpdateOutput = adminTopicSectionSchema;

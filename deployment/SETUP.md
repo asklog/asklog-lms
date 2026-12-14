@@ -388,9 +388,8 @@ digests it built.
 
 Before this step, on GitHub:
 
-- **Actions** -> the **Deploy** run on `main`: its promote job waits for
-  approval in the `production` environment (**Review deployments** ->
-  **Approve and deploy**). Once it is green, the repo has a `deploy` branch.
+- **Actions** -> the **Deploy** run on `main` is green, and the repo has a
+  `deploy` branch.
 - **Packages** -> `asklog-lms-api` and `asklog-lms-web` are **Public**, so the
   cluster pulls them with no credentials.
 
@@ -454,9 +453,136 @@ curl -sSI http://learn.asklog.ai/ | grep -iE "^(HTTP|location)"   # a permanent 
 ```
 
 From now on, every merge to `main` that touches the apps, their
-dependencies or `deployment/` (other than its Markdown) starts a deploy:
-Actions builds, and once a maintainer approves it the `deploy` branch moves
-and Argo CD rolls the pods. Docs-only merges do not start a deploy.
+dependencies or `deployment/` (other than its Markdown) deploys by itself:
+Actions builds, the `deploy` branch moves and Argo CD rolls the pods, with no
+manual approval. Docs-only merges do not start a deploy.
+
+---
+
+## Sign-in
+
+Learners sign in with GitHub, Google or a link sent by email. The api needs
+one Secret, `asklog-lms-auth`, with up to seven keys. Every key is optional:
+without `auth-secret` sign-in is off (the api answers 503 under `/auth/`),
+and without a provider's keys only that way of signing in is off. The api
+logs which ones are off when it starts.
+
+### GitHub OAuth app (off screen)
+
+github.com -> the `asklog` organization -> Settings -> Developer settings ->
+OAuth Apps -> New OAuth App:
+
+| Field | Value |
+|---|---|
+| Application name | asklog learn |
+| Homepage URL | `https://learn.asklog.ai` |
+| Authorization callback URL | `https://learn-api.asklog.ai/auth/callback/github` |
+
+Generate a client secret. The client ID and secret go into 1Password (below).
+
+### Google OAuth client (off screen)
+
+Google Cloud console -> a project for asklog learn -> Google Auth Platform:
+
+1. **Branding:** app name "asklog learn", support email, home page
+   `https://learn.asklog.ai`, authorized domain `asklog.ai`.
+2. **Audience:** External, then **Publish app** (in "Testing" only listed
+   test users can sign in). The default scopes (`openid`, `email`,
+   `profile`) need no Google review.
+3. **Clients -> Create client:** Web application, authorized redirect URI
+   `https://learn-api.asklog.ai/auth/callback/google`. No JavaScript origins
+   are needed: the browser never talks to Google directly.
+
+The client ID and secret go into 1Password (below).
+
+### Email (off screen)
+
+Sign-in emails go through [Resend](https://resend.com) (free tier: 3,000
+emails a month, 100 a day). Add the domain `learn.asklog.ai`, put the DNS
+records it shows (DKIM `TXT`, the `send` subdomain's `MX` and SPF `TXT`) in
+the DNS provider as **DNS only**, and wait until Resend shows it Verified.
+Then create an API key with **Sending access** for that domain only; it
+goes into 1Password (below). Mail is sent from
+`asklog learn <sign-in@learn.asklog.ai>`.
+
+### The values, in 1Password (off screen)
+
+Everything above goes into one 1Password item, **asklog-learn-sign-in** in
+the Personal vault, with one field per key of the Secret. The field names
+are the keys:
+
+| Field | Value |
+|---|---|
+| `auth-secret` | a generated password: 64 characters, letters and digits |
+| `github-client-id` | the GitHub OAuth app's client ID |
+| `github-client-secret` | its client secret |
+| `google-client-id` | the Google OAuth client's client ID |
+| `google-client-secret` | its client secret |
+| `resend-api-key` | the Resend API key (`re_...`) |
+| `admin-emails` | the addresses whose accounts are admins, comma-separated |
+
+`auth-secret` signs the session cookies; it is kept in 1Password (not only
+in the cluster) so the Secret can be rebuilt without signing everyone out.
+`admin-emails` is in the item only to keep the address out of this public
+repo: the api applies it at every start and when such an account is first
+created, and every other account is a learner.
+
+### The Secret
+
+From a machine with `op` signed in and SSH to the server. `op inject` fills
+the template in memory and kubectl reads it on stdin, so the values never
+reach a command line, the shell history or a file; if any value is missing
+from 1Password, nothing is sent. The same command creates the Secret and,
+after a value changes in 1Password, replaces it:
+
+```sh
+values=$(op inject <<'TEMPLATE'
+auth-secret={{ op://Personal/asklog-learn-sign-in/auth-secret }}
+github-client-id={{ op://Personal/asklog-learn-sign-in/github-client-id }}
+github-client-secret={{ op://Personal/asklog-learn-sign-in/github-client-secret }}
+google-client-id={{ op://Personal/asklog-learn-sign-in/google-client-id }}
+google-client-secret={{ op://Personal/asklog-learn-sign-in/google-client-secret }}
+resend-api-key={{ op://Personal/asklog-learn-sign-in/resend-api-key }}
+admin-emails={{ op://Personal/asklog-learn-sign-in/admin-emails }}
+TEMPLATE
+) && printf '%s\n' "$values" | ssh <server> 'export KUBECONFIG=~/.kube/config
+  kubectl -n asklog-lms create secret generic asklog-lms-auth --from-env-file=/dev/stdin --dry-run=client -o yaml |
+    kubectl apply -f - && kubectl -n asklog-lms rollout restart deploy/asklog-lms-api'
+unset values
+```
+
+Leave out the lines of a way of signing in that is not set up yet.
+Changing `auth-secret` signs everyone out.
+
+### Client addresses
+
+Sign-in emails are rate limited per client address, which the api reads
+from `X-Real-Ip` as set by Traefik. k3s's default Traefik service uses
+`externalTrafficPolicy: Cluster`, which hides the client's address behind
+the node's, so every learner would share one limit. Keep the real address:
+
+```sh
+cat <<'YAML' | sudo tee /var/lib/rancher/k3s/server/manifests/traefik-config.yaml
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    service:
+      spec:
+        externalTrafficPolicy: Local
+YAML
+```
+
+**Check:**
+
+```sh
+kubectl -n kube-system get svc traefik -o jsonpath='{.spec.externalTrafficPolicy}'; echo   # Local
+kubectl -n asklog-lms logs deploy/asklog-lms-api | grep -i "is off"                         # nothing
+curl -sS https://learn-api.asklog.ai/auth/get-session; echo                                # null
+```
 
 ---
 
@@ -551,6 +677,91 @@ shows `kind: CronJob`. After the next sync,
 
 ---
 
+## Loading stream content
+
+The content workers write one JSON file per stream (video, sections,
+summaries, topics, transcripts) into a folder on the laptop, never into
+the repository. `load-content` (`apps/api/scripts/load-content.ts`)
+imports them as the api's login, which may write rows only; no schema
+change is involved. It runs on the laptop against the cluster's Postgres
+through a tunnel, so the files never leave the laptop and Postgres is not
+exposed: `kubectl port-forward` reaches the pod directly, past the
+`NetworkPolicy`.
+
+On the laptop, from a checkout of `main` that includes the loader:
+
+```sh
+git pull && pnpm install --frozen-lockfile
+```
+
+In a first terminal on the laptop, forward local port 15432 to Postgres
+(leave it running):
+
+```sh
+ssh -L 15432:localhost:15432 <server> \
+  "KUBECONFIG=~/.kube/config kubectl -n asklog-lms port-forward svc/asklog-lms-postgres 15432:5432"
+```
+
+In a second terminal on the laptop, check the files, then load them. It
+runs in a subshell that stops at the first failure, so the password and the
+connection settings vanish with it, and it never loads without a password:
+
+- **Connection:** the api's login, through the tunnel. `DATABASE_URL` is
+  unset first: it would win over the `PG*` variables and send the load to
+  another database.
+- **Password:** read from the Secret straight into a variable, with shell
+  tracing off so it is never printed.
+- **Channel:** the channel the files come from, by its YouTube id (`UC...`),
+  name and handle. The repository names no channel; take them from the
+  channel's page (or the CronJob's `YOUTUBE_CHANNEL_ID`).
+- **Folder:** an absolute path (`pnpm --filter` runs in `apps/api`).
+
+```sh
+(
+  set +x
+  set -euo pipefail
+  unset DATABASE_URL
+  export PGHOST=127.0.0.1 PGPORT=15432 PGDATABASE=asklog PGUSER=asklog
+  PGPASSWORD=$(ssh <server> "KUBECONFIG=~/.kube/config kubectl -n asklog-lms get secret asklog-lms-postgres-app -o jsonpath='{.data.password}'" | base64 -d)
+  [ -n "$PGPASSWORD" ] || { echo "no password from the Secret; stopping" >&2; exit 1; }
+  export PGPASSWORD
+  export YOUTUBE_CHANNEL_ID='<UC...>' YOUTUBE_CHANNEL_TITLE='<channel name>' YOUTUBE_CHANNEL_HANDLE='<@handle>'
+  content=/absolute/path/to/content
+  pnpm --filter @asklog-lms/api load-content "$content" --check   # N file(s), M section(s): valid.
+  pnpm --filter @asklog-lms/api load-content "$content"           # prints the counts as JSON
+)
+```
+
+If any file is invalid, the check names each file and field (never what the
+file holds) and nothing is written; fix the files and run it again. If a
+load fails partway, the files before the failing one stay loaded; run it
+again once the cause is fixed.
+
+Before writing, the load reads the channel's public Live and Videos tabs
+and asks oEmbed about each video. A video is published only when the
+channel lists it publicly (not members-only) and it embeds; any other one
+goes in unpublished, and one already published is withdrawn. A video held
+only because embedding was off is published again once it embeds, left
+unconfirmed: confirm it in the admin. If the tabs cannot be read, nothing
+is loaded.
+
+Then stop the tunnel (Ctrl-C in the first terminal). Loading again is safe:
+the same files change nothing, and changed files update only what changed.
+What the streamer excluded, rejected or edited in the admin stays that way,
+and a video the ingest withdrew stays withdrawn.
+
+**Check**, on the server:
+
+```sh
+kubectl -n asklog-lms exec asklog-lms-postgres-0 -- psql -U postgres -d asklog -tAc \
+  "SELECT (SELECT count(*) FROM videos WHERE playback_confirmed_by = 'stream-content'),
+          (SELECT count(*) FROM sections WHERE proposed_by = 'stream-content' AND status = 'approved'),
+          (SELECT count(*) FROM sections WHERE proposed_by = 'stream-content' AND transcript_text IS NOT NULL),
+          (SELECT count(*) FROM topics WHERE status = 'approved')"   # videos|sections|transcripts|topics
+```
+
+---
+
 ## If something is wrong
 
 | Symptom | Likely cause | Look with |
@@ -563,4 +774,6 @@ shows `kind: CronJob`. After the next sync,
 | Pod rejected by Pod Security | a container runs as root | `kubectl -n asklog-lms get events` |
 | Certificate stuck `READY False` | DNS not pointing here yet, or port 80 closed | `kubectl -n asklog-lms describe challenge` |
 | Browser times out, `curl localhost` works | 80/443 closed in a firewall | step 3 |
+| `/auth/...` answers 503 | Secret `asklog-lms-auth` or its `auth-secret` key missing | "Sign-in" |
+| A sign-in button answers "not available" | that provider's keys missing from `asklog-lms-auth` | `kubectl -n asklog-lms logs deploy/asklog-lms-api` |
 | Pods cannot resolve DNS | `FORWARD` reject still in iptables | `sudo iptables -S FORWARD` |

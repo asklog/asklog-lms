@@ -1,0 +1,32 @@
+meta {
+  name: topics
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{baseUrl}}/admin/topics
+  body: json
+  auth: none
+}
+
+headers {
+  Cookie: {{adminCookie}}
+}
+
+body:json {
+  { "status": "proposed" }
+}
+
+tests {
+  // Without an admin's session cookie in the environment, every admin function asks for sign-in.
+  test("lists proposed topics with their sections", function () {
+    expect(res.status).to.equal(200);
+    if (res.body.status === "error") {
+      expect(res.body.errorCode).to.equal("UNAUTHENTICATED");
+      return;
+    }
+    expect(res.body.output.topics).to.be.an("array");
+    expect(res.body.output.page.offset).to.equal(0);
+  });
+}

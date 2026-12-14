@@ -1,4 +1,5 @@
 import type { AnyApiFunction } from "../core/types.js";
+import * as admin from "./admin/index.js";
 import * as catalog from "./catalog/index.js";
 import * as progress from "./progress/index.js";
 import * as system from "./system/index.js";
@@ -12,4 +13,5 @@ export const functions: AnyApiFunction[] = [
   ...namespace(system.group, system.functions),
   ...namespace(catalog.group, catalog.functions),
   ...namespace(progress.group, progress.functions),
+  ...namespace(admin.group, admin.functions),
 ];

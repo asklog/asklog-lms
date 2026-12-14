@@ -14,6 +14,11 @@ describe("formatTimecode", () => {
     expect(formatTimecode(s)).toBe(out);
   });
 
+  it("shows the hour inside a long stream", () => {
+    expect(formatTimecode(580, { hours: true })).toBe("0:09:40");
+    expect(formatTimecode(0, { hours: true })).toBe("0:00:00");
+  });
+
   it("formats a range", () => {
     expect(formatRange(8070, 8590)).toBe("2:14:30 - 2:23:10");
   });
@@ -36,6 +41,7 @@ describe("formatDate", () => {
     expect(formatDate("2026-10-23")).toBe("23 Oct 2026");
     expect(formatDate("2026-12-05T23:30:00Z")).toBe("5 Dec 2026");
     expect(formatDate("2026-11-25", { short: true })).toBe("25 Nov");
+    expect(formatDate(null)).toBe("");
   });
 });
 

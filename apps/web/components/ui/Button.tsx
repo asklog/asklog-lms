@@ -51,6 +51,7 @@ export function Button(props: AsButton | AsLink) {
       return (
         <a href={href} className={cls} target="_blank" rel="noreferrer" {...anchor}>
           {body}
+          <span className="sr-only"> (opens in a new tab)</span>
         </a>
       );
     }

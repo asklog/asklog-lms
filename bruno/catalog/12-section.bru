@@ -1,0 +1,32 @@
+meta {
+  name: section
+  type: http
+  seq: 12
+}
+
+post {
+  url: {{baseUrl}}/catalog/section
+  body: json
+  auth: none
+}
+
+body:json {
+  { "id": "{{streamSectionId}}" }
+}
+
+tests {
+  test("answers the section with its video and the sections around it", function () {
+    expect(res.body.status).to.equal("ok");
+    const { section, previous, next } = res.body.output;
+    expect(section.id).to.equal(bru.getVar("streamSectionId"));
+    expect(section.video.externalId).to.be.a("string");
+    for (const neighbour of [previous, next]) {
+      if (neighbour === null) continue;
+      expect(neighbour.video.id).to.equal(section.video.id);
+    }
+    const transcript = res.body.output.transcript;
+    expect(transcript === null || typeof transcript === "string").to.equal(true);
+    if (previous) expect(previous.startSeconds).to.be.at.most(section.startSeconds);
+    if (next) expect(next.startSeconds).to.be.at.least(section.startSeconds);
+  });
+}

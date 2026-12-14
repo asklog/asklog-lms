@@ -1,4 +1,4 @@
-import Link from "next/link";
+import { SmartLink } from "./SmartLink";
 import type { ReactNode } from "react";
 import type { LessonState } from "@/lib/types";
 import { Icon } from "./Icon";
@@ -54,9 +54,9 @@ export function LessonRow({
   const unavailable = state === "unavailable";
   const titleNode =
     href && !unavailable ? (
-      <Link href={href} className={styles.stretch}>
+      <SmartLink href={href} className={styles.stretch}>
         {title}
-      </Link>
+      </SmartLink>
     ) : (
       title
     );

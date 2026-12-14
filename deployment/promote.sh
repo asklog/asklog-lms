@@ -50,8 +50,8 @@ cp -R deployment/kubernetes "$workdir/base"
 echo "$source_sha" > "$workdir/SOURCE_COMMIT"
 cat > "$workdir/kustomization.yaml" <<YAML
 # Written by deployment/promote.sh from main@${source_sha}. Do not edit:
-# change deployment/kubernetes/ on main instead. Roll back by reverting a
-# commit on this branch.
+# change deployment/kubernetes/ on main instead. To roll back, follow
+# "Rolling back a bad release" in deployment/README.md on main.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:

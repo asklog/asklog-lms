@@ -24,16 +24,25 @@ deployment/
 1. Before a pull request is opened, `pnpm check` (typecheck, lint, test,
    build) runs locally; the pull request says so. GitHub Actions is used for
    deployment only, so pull requests and forks run no workflows.
-2. Merging to `main` runs `.github/workflows/deploy.yml` if the merge touches
+2. **Review is the gate.** A merge to `main` deploys with nobody approving
+   the deploy, so everything rides on what may reach `main`. Its ruleset
+   (`main protection`) allows changes only through a pull request, squash
+   merged, with linear history and every review thread resolved; it requires
+   zero approving reviews. Every pull request also gets a Codex review, and
+   is merged only once that review reports nothing remains on its current
+   head, with no open threads. Pull requests from forks follow the same path,
+   and their workflows never see a secret.
+3. Merging to `main` runs `.github/workflows/deploy.yml` if the merge touches
    the apps, their dependencies or `deployment/` (other than its Markdown). It
    builds both images on GitHub's arm64 runners and pushes them to
    `ghcr.io/asklog/asklog-lms-{api,web}:sha-<commit>`.
-3. Its promote job waits for a maintainer to approve the deploy (the
-   `production` environment's required reviewer), then runs `promote.sh`,
-   which commits to the `deploy` branch:
+4. Its promote job runs right after, with no manual approval (step 2 is
+   the review, and forks never reach the `production` environment or its
+   key). It runs `promote.sh`, which commits to the
+   `deploy` branch:
    `base/` (a copy of `deployment/kubernetes/` from that main commit) and a
    `kustomization.yaml` pinning each image to its digest.
-4. Argo CD on the server watches `deploy` and applies it. The repo is public,
+5. Argo CD on the server watches `deploy` and applies it. The repo is public,
    so it reads over HTTPS without credentials; nothing connects in to the
    server and the server holds no GitHub token.
 
@@ -46,19 +55,69 @@ commit, written only by CI, and `main` stays the source of truth.
 
 ### Who can write `deploy`
 
-Whatever lands on `deploy` goes live, so it has its own ruleset: nobody may
-create, push to, force-push or delete it except repository admins and deploy
-keys. The only deploy key with write access belongs to the Deploy workflow:
-its private half is the `DEPLOY_BRANCH_KEY` secret of the `production`
-environment, which only jobs on `main` can use, after a maintainer approves
-them. Admins write `deploy` by hand only to roll back.
+Whatever lands on `deploy` goes live, so two rulesets guard it:
+
+- **`deploy branch history`**: nobody may delete `deploy` or force-push to
+  it. There is no bypass at all, so its history can only grow, and every
+  rollout stays on record.
+- **`deploy branch writes`**: nobody may create `deploy`, push to it or
+  merge a pull request into it, admins included, except deploy keys. The
+  only deploy key with write access belongs to the Deploy workflow: its
+  private half is the `DEPLOY_BRANCH_KEY` secret of the `production`
+  environment, which only jobs on `main` can use. The key lives in an ssh-agent for the length of the
+  promote step only and never touches the runner's disk.
+
+Every other branch and every tag has its own ruleset that only admins
+bypass, so the deploy key can write `deploy` and nothing else. Pull requests
+target `main` only.
 
 To rotate the key: generate a new ed25519 key pair, add the public half as a
 deploy key with write access, store the private half as `DEPLOY_BRANCH_KEY`
 in the `production` environment, then delete the old deploy key.
 
-**Rolling back:** an admin reverts the newest commit on `deploy` (or resets it
-to an older one). The next merge to `main` deploys forward again.
+### Rolling back a bad release
+
+1. **Stop it from spreading.** Pause promotion first, so no new run can
+   start: Actions -> Deploy -> Disable workflow (`gh workflow disable
+   deploy.yml`). Disabling does not stop runs that already exist, so then
+   drain them: cancel every queued or running Deploy run (`gh run cancel
+   <id>`). Check the queue is empty before going on:
+
+   ```sh
+   # Every unfinished Deploy run, filtered by GitHub and paged through to
+   # the end (not just the newest page). Three outcomes: "queue empty"
+   # (exit 0), the unfinished runs and "queue NOT empty" (exit 2), or
+   # "queue UNKNOWN" (exit 1) if any GitHub call fails. Go on only on the first.
+   (
+     found=0
+     for state in requested queued pending waiting in_progress; do
+       runs=$(gh api --paginate \
+         "repos/asklog/asklog-lms/actions/workflows/deploy.yml/runs?status=$state&per_page=100" \
+         --jq '.workflow_runs[] | "\(.id) \(.status) \(.head_sha)"') ||
+         { echo "queue UNKNOWN: listing '$state' runs failed; do not go on" >&2; exit 1; }
+       if [ -n "$runs" ]; then printf '%s\n' "$runs"; found=1; fi
+     done
+     if [ "$found" -eq 0 ]; then
+       echo "queue empty" >&2
+     else
+       echo "queue NOT empty: cancel the runs above, then check again" >&2
+       exit 2
+     fi
+   )
+   ```
+2. **Revert on `main`.** Open and merge a pull request that reverts the bad
+   change.
+3. **Deploy the fix.** Enable the workflow again (`gh workflow enable
+   deploy.yml`) and start it by hand (`gh workflow run deploy.yml`). It
+   promotes `main`'s tip, now without the bad change.
+
+**Emergency, when the cluster cannot wait for step 2:** once step 1 shows an
+empty queue, the repository owner adds themselves to the bypass list of
+`deploy branch writes`, pushes a commit to `deploy` that reverts its newest
+one (a normal, fast-forward push: `deploy branch history` still forbids
+force-pushes, also for them), and removes the bypass again. Argo CD rolls back within minutes.
+Keep promotion paused until step 2 has landed, or the next deploy would
+promote the bad revision again; then do step 3.
 
 The Argo CD project (`argocd/project.yaml`) limits the damage of a bad
 `deploy` commit further: it can only touch the `asklog-lms` namespace, only
@@ -144,10 +203,11 @@ and their chapter sections up to date and flags videos that can no longer
 play (`apps/api/src/ingest`). Each run is a row in `ingest_runs`, with its
 counts or its error; a second run while one is running is refused.
 
-- **Source:** the channel's public RSS feed (its newest 15 videos), each
-  checked with oEmbed. The YouTube Data API is never used, so no key or
-  Secret is involved. Videos older than the feed keep their state unless
-  oEmbed reports them gone (vision.md).
+- The public RSS feed supplies the newest 15 videos. Each video must
+  appear on its channel's public Live or Videos tab and pass oEmbed.
+  Reconciliation checks older videos and course videos too. A failed or
+  empty listing stops the run before catalog changes. No YouTube API key
+  is needed.
 - **Login:** the api's own, `asklog` (rows only). Its pods carry their own
   label, `app: asklog-lms-ingest`, so the api's Service never routes to them.
 - **Run it now:** `kubectl -n asklog-lms create job --from=cronjob/asklog-lms-ingest ingest-now`,
