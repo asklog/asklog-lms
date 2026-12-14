@@ -24,17 +24,22 @@ const REQUEST_TIMEOUT_MS = 15_000;
 export interface ChannelListingOptions {
   fetch?: typeof fetch;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 /** The ids of the videos `channelId` lists publicly, members-only ones left out. */
 export async function channelListing(channelId: string, options: ChannelListingOptions = {}): Promise<Set<string>> {
   const get = options.fetch ?? fetch;
   const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const signal = () => {
+    const timeout = AbortSignal.timeout(timeoutMs);
+    return options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+  };
   const ids = new Set<string>();
 
   for (const tab of TABS) {
     const url = `${CHANNEL_URL}/${channelId}/${tab}`;
-    const response = await get(url, { headers: { "Accept-Language": "en" }, signal: AbortSignal.timeout(timeoutMs) });
+    const response = await get(url, { headers: { "Accept-Language": "en" }, signal: signal() });
     if (!response.ok) throw new Error(`YouTube channel page ${tab}: ${response.status}`);
     const page = parsePage(await response.text(), tab);
     if (page.channelId !== channelId) throw new Error(`YouTube channel page ${tab} is the page of ${page.channelId}`);
@@ -53,7 +58,7 @@ export async function channelListing(channelId: string, options: ChannelListingO
           context: { client: { clientName: "WEB", clientVersion: page.clientVersion, hl: "en" } },
           continuation: items.continuation,
         }),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: signal(),
       });
       if (!more.ok) throw new Error(`YouTube channel page ${tab}, page ${pages + 1}: ${more.status}`);
       items = continuationItems(await more.json(), `${tab}, page ${pages + 1}`);
@@ -136,6 +141,9 @@ function items(list: unknown[], where: string): Items {
       throw new Error(`YouTube channel page ${where}: item ${i + 1} is not a video`);
     }
   }
+  // Only an absent tab may be skipped. An empty grid or continuation
+  // cannot establish that older videos have disappeared.
+  if (found.videos.length === 0) throw new Error(`YouTube channel page ${where}: empty video page`);
   return found;
 }
 

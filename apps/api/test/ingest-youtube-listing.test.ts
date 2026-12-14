@@ -5,61 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { channelListing, parsePage } from "../src/ingest/youtube/listing.js";
-
-const CHANNEL = "UCtestchannel0000000000a";
-
-const lockup = (id: string, badge?: string) => ({
-  richItemRenderer: {
-    content: {
-      lockupViewModel: {
-        contentId: id,
-        contentType: "LOCKUP_CONTENT_TYPE_VIDEO",
-        ...(badge && { metadata: { badges: [{ badgeViewModel: { badgeText: badge, badgeStyle: "BADGE_MEMBERS_ONLY" } }] } }),
-      },
-    },
-  },
-});
-const more = (token: string) => ({ continuationItemRenderer: { continuationEndpoint: { continuationCommand: { token } } } });
-
-/** A channel page with `tab` selected, listing `items`. */
-function page(tab: string, items: unknown[], channelId = CHANNEL): string {
-  const data = {
-    metadata: { channelMetadataRenderer: { externalId: channelId } },
-    contents: {
-      twoColumnBrowseResultsRenderer: {
-        tabs: [
-          { tabRenderer: { selected: false, endpoint: { commandMetadata: { webCommandMetadata: { url: "/@test/featured" } } } } },
-          {
-            tabRenderer: {
-              selected: true,
-              endpoint: { commandMetadata: { webCommandMetadata: { url: `/@test/${tab}` } } },
-              content: { richGridRenderer: { contents: items } },
-            },
-          },
-        ],
-      },
-    },
-  };
-  return `<html><script>ytcfg.set({"INNERTUBE_CLIENT_VERSION":"2.1"});</script><script>var ytInitialData = ${JSON.stringify(data)};</script></html>`;
-}
-
-function serving(pages: Record<string, string>, continuations: Record<string, unknown[]> = {}) {
-  const requests: string[] = [];
-  const fake = (async (url: string, init?: RequestInit) => {
-    if (url.endsWith("/youtubei/v1/browse")) {
-      const token = (JSON.parse(String(init?.body)) as { continuation: string }).continuation;
-      requests.push(`browse ${token}`);
-      const items = continuations[token];
-      return items
-        ? Response.json({ onResponseReceivedActions: [{ appendContinuationItemsAction: { continuationItems: items } }] })
-        : new Response("", { status: 404 });
-    }
-    const tab = url.split("/").at(-1)!;
-    requests.push(tab);
-    return pages[tab] ? new Response(pages[tab]) : new Response("", { status: 404 });
-  }) as typeof fetch;
-  return { fetch: fake, requests };
-}
+import { CHANNEL, lockup, more, page, serving } from "./helpers/youtube-listing.js";
 
 describe("channelListing", () => {
   it("reads both tabs and every continuation, leaving out members-only videos", async () => {

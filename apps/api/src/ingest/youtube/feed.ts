@@ -8,6 +8,7 @@ export interface FeedVideo {
   description: string;
   publishedAt: Date;
   thumbnailUrl: string | null;
+  viewCount: number | null;
 }
 
 /** What oEmbed says about playing a video in our embed. */
@@ -33,7 +34,7 @@ const parser = new XMLParser({
  * The key-free way to see a channel: its RSS feed and oEmbed. It is a first
  * pass only. The feed lists just the newest 15 videos, without duration or
  * live/upload kind, and oEmbed tells only whether a video can be embedded.
- * The YouTube Data API (`YouTubeClient`) replaces it once a key is set.
+ * The public channel listing supplies the separate visibility check.
  */
 export class YouTubeFeed {
   readonly #fetch: typeof fetch;
@@ -133,6 +134,7 @@ export function parseFeed(xml: string): Feed {
     description: entry["media:group"]?.["media:description"] ?? "",
     publishedAt: new Date(entry.published),
     thumbnailUrl: entry["media:group"]?.["media:thumbnail"]?.["@_url"] ?? null,
+    viewCount: count(entry["media:group"]?.["media:community"]?.["media:statistics"]?.["@_views"]),
   }));
   // The feed's root writes the id without its "UC" prefix; entries keep it.
   return { channelId: root.startsWith("UC") ? root : `UC${root}`, title: feed.title, videos };
@@ -146,5 +148,11 @@ interface FeedEntry {
   "media:group"?: {
     "media:description"?: string;
     "media:thumbnail"?: { "@_url"?: string };
+    "media:community"?: { "media:statistics"?: { "@_views"?: string } };
   };
+}
+
+function count(text: string | undefined): number | null {
+  const value = Number(text);
+  return text !== undefined && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
