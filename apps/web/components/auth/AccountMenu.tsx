@@ -100,6 +100,9 @@ function Menu({ name, email }: { name: string; email: string }) {
               Could not sign out. Check your connection and try again.
             </p>
           )}
+          <Link href="/privacy" className={styles.item} onClick={() => setOpen(false)}>
+            Privacy
+          </Link>
           <button type="button" className={styles.item} onClick={leave} disabled={leaving}>
             {leaving ? "Signing out…" : failed ? "Try signing out again" : "Sign out"}
           </button>
