@@ -2,8 +2,8 @@
  * Topic proposals by hand (src/topics/proposals.ts), against DATABASE_URL or
  * the local database:
  *
- *   pnpm --filter @asklog-lms/api topics propose --agent claude|codex [--limit N] [--dry-run]
- *   pnpm --filter @asklog-lms/api topics export [--limit N] [--out FILE]
+ *   pnpm --filter @asklog-lms/api topics propose --agent claude|codex [--limit N] [--after CURSOR] [--dry-run]
+ *   pnpm --filter @asklog-lms/api topics export [--limit N] [--after CURSOR] [--out FILE]
  *   pnpm --filter @asklog-lms/api topics import FILE --by AGENT
  *
  * `propose` exports the sections that have no topics yet, hands them to a
@@ -23,8 +23,8 @@ import { closeDb } from "../db/client.js";
 import { errorMessage } from "../ingest/ingest.js";
 import { importProposals, parseProposal, proposalInput, type ImportResult } from "../topics/proposals.js";
 
-const USAGE = `usage: topics.ts propose --agent claude|codex [--limit N] [--dry-run]
-       topics.ts export [--limit N] [--out FILE]
+const USAGE = `usage: topics.ts propose --agent claude|codex [--limit N] [--after CURSOR] [--dry-run]
+       topics.ts export [--limit N] [--after CURSOR] [--out FILE]
        topics.ts import FILE --by AGENT`;
 
 const AGENTS = ["claude", "codex"] as const;
@@ -38,6 +38,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     options: {
       agent: { type: "string" },
       limit: { type: "string", default: "40" },
+      after: { type: "string" },
       out: { type: "string" },
       by: { type: "string" },
       "dry-run": { type: "boolean" },
@@ -51,34 +52,35 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     limit <= 500 &&
     ((command === "propose" && positionals.length === 1 && AGENTS.includes(values.agent as Agent)) ||
       (command === "export" && positionals.length === 1) ||
-      (command === "import" && positionals.length === 2 && !!values.by?.trim() && !values["dry-run"]));
+      (command === "import" && positionals.length === 2 && !!values.by?.trim() && !values["dry-run"] && values.after === undefined));
   if (!usable) {
     console.error(USAGE);
     return 64;
   }
 
   try {
-    if (command === "export") {
-      const json = JSON.stringify(await proposalInput({ limit }), null, 2);
-      if (values.out) await writeFile(values.out, `${json}\n`);
-      else console.log(json);
-      return 0;
-    }
     if (command === "import") {
       const proposal = parseProposal(await readFile(file!, "utf8"));
       report(await importProposals(proposal, { proposedBy: values.by!, sourceRun: `${values.by}-${stamp()}` }));
       return 0;
     }
 
+    const input = await proposalInput({ limit, after: values.after });
+    if (command === "export") {
+      const json = JSON.stringify(input, null, 2);
+      if (values.out) await writeFile(values.out, `${json}\n`);
+      else console.log(json);
+      return 0;
+    }
     const agent = values.agent as Agent;
-    const input = await proposalInput({ limit });
     if (input.sections.length === 0) {
       console.log("[topics] no eligible untagged sections");
       return 0;
     }
     const run = `${agent}-${stamp()}`;
     console.log(`[topics] asking ${agent} about ${input.sections.length} sections (run ${run})`);
-    const answer = await askAgent(agent, `${input.instructions}\n\nInput:\n${JSON.stringify({ ...input, instructions: undefined })}`);
+    const { instructions, nextCursor, ...data } = input;
+    const answer = await askAgent(agent, `${instructions}\n\nInput:\n${JSON.stringify(data)}`);
     await mkdir(".topics", { recursive: true, mode: 0o700 });
     const saved = join(".topics", `${run}.txt`);
     await writeFile(saved, answer, { flag: "wx", mode: 0o600 });
@@ -88,8 +90,8 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     if (proposal.sections.some((s) => !exported.has(s.sectionId))) {
       throw new Error("The agent included a section outside this export");
     }
-    if (values["dry-run"]) return 0;
-    report(await importProposals(proposal, { proposedBy: agent, sourceRun: run }));
+    if (!values["dry-run"]) report(await importProposals(proposal, { proposedBy: agent, sourceRun: run }));
+    if (nextCursor) console.log(`[topics] continue with --after ${nextCursor}`);
     return 0;
   } catch (error) {
     console.error(`[topics] ${command} failed: ${errorMessage(error)}`);

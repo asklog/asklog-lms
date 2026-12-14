@@ -76,7 +76,9 @@ pnpm --filter @asklog-lms/api topics export --out .topics-input.json --limit 20
 pnpm --filter @asklog-lms/api topics import .topics-answer.json --by codex
 ```
 
-Import checks section eligibility again. It keeps existing topics and tags, skips rejected topics and reports naming conflicts. New topics and tags both require admin review before viewers can see them.
+To continue even when the agent skips an entire batch, pass `--after CURSOR` to the next `propose` or `export` command. Use the cursor printed by `propose` or the exported JSON's `nextCursor`. A null cursor means the last batch was reached. Omit `--after` to revisit skipped sections from the beginning.
+
+Import checks section eligibility again and skips sections that already have any tag. It keeps existing topics, skips rejected topics and reports naming conflicts. New topics and tags stay private pending review. If a reviewed content file promotes a proposed topic, the loader uses the reviewed name and description and clears generated aliases and category assignments.
 
 ## Commit convention
 

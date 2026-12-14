@@ -9,18 +9,20 @@
  * Everything an agent proposes lands as `proposed`; nothing it writes is
  * visible to viewers until approved.
  */
-import { and, asc, eq, inArray, ne, notExists } from "drizzle-orm";
+import { and, asc, eq, inArray, ne, notExists, sql } from "drizzle-orm";
 import { z } from "zod";
 import { videoVisible } from "../catalog/read.js";
 import { db as sharedDb, type Db } from "../db/client.js";
 import { categories, sections, sectionTopics, topics, videos } from "../db/schema.js";
 
-const eligible = and(ne(sections.status, "rejected"), videoVisible);
+const notRejected = ne(sections.status, "rejected");
 const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
 /** What the agent reads: the taxonomy so far and the sections to tag. */
 export interface ProposalInput {
   instructions: string;
+  /** Pass as --after to continue, even if the agent skipped this entire batch. */
+  nextCursor: string | null;
   categories: { slug: string; name: string }[];
   topics: { slug: string; name: string; category: string | null; status: string; aliases: string[] }[];
   sections: {
@@ -73,8 +75,24 @@ Answer with one JSON object and nothing else:
  "sections": [{"sectionId": "...", "topics": ["slug", "..."], "note": "why, in a few words" or null}]}
 "topics" lists only the new topics you propose.`;
 
+// Video and start are unique together. Keep undated videos last, including
+// when the cursor itself is in an undated video.
+const published = sql`coalesce(${videos.publishedAt}, 'infinity'::timestamptz)`;
+const cursor = z.tuple([z.iso.datetime({ offset: true }).nullable(), z.uuid(), z.int()]);
+
+function afterCursor(token: string) {
+  try {
+    const [date, videoId, start] = cursor.parse(JSON.parse(Buffer.from(token, "base64url").toString()));
+    return sql`(${published}, ${videos.id}, ${sections.startSeconds}) >
+      (${date ?? "infinity"}::timestamptz, ${videoId}::uuid, ${start}::int)`;
+  } catch {
+    throw new Error("Invalid --after cursor");
+  }
+}
+
 /** The sections that have no topics yet, with what an agent needs to tag them. */
-export async function proposalInput(options: { limit: number }, database: Db = sharedDb()): Promise<ProposalInput> {
+export async function proposalInput(options: { limit: number; after?: string }, database: Db = sharedDb()): Promise<ProposalInput> {
+  const after = options.after === undefined ? undefined : afterCursor(options.after);
   const [categoryRows, topicRows, sectionRows] = await Promise.all([
     database.select({ slug: categories.slug, name: categories.name }).from(categories).orderBy(asc(categories.position)),
     database
@@ -85,6 +103,8 @@ export async function proposalInput(options: { limit: number }, database: Db = s
     database
       .select({
         sectionId: sections.id,
+        // Preserve the database timestamp's full precision in the cursor.
+        position: sql<string>`json_build_array(${videos.publishedAt}, ${videos.id}, ${sections.startSeconds})::text`,
         videoTitle: videos.title,
         publishedAt: videos.publishedAt,
         startSeconds: sections.startSeconds,
@@ -96,18 +116,22 @@ export async function proposalInput(options: { limit: number }, database: Db = s
       .innerJoin(videos, eq(videos.id, sections.videoId))
       .where(
         and(
-          eligible,
+          videoVisible,
+          notRejected,
+          after,
           notExists(database.select().from(sectionTopics).where(eq(sectionTopics.sectionId, sections.id))),
         ),
       )
-      .orderBy(asc(videos.publishedAt), asc(videos.id), asc(sections.startSeconds))
-      .limit(options.limit),
+      .orderBy(asc(published), asc(videos.id), asc(sections.startSeconds))
+      .limit(options.limit + 1),
   ]);
+  const page = sectionRows.slice(0, options.limit);
   return {
     instructions: INSTRUCTIONS,
+    nextCursor: sectionRows.length > options.limit ? Buffer.from(page.at(-1)!.position).toString("base64url") : null,
     categories: categoryRows,
     topics: topicRows,
-    sections: sectionRows.map(({ videoTitle, publishedAt, ...s }) => ({
+    sections: page.map(({ videoTitle, publishedAt, position: _position, ...s }) => ({
       ...s,
       video: { title: videoTitle, publishedAt: publishedAt?.toISOString() ?? null },
     })),
@@ -137,18 +161,29 @@ export async function importProposals(
     const result: ImportResult = { topicsAdded: 0, tagsAdded: 0, notes: [] };
     const now = new Date();
 
-    // A section or its video can change while the agent is working. Lock
-    // both until the proposals commit so a concurrent review is respected.
+    // Lock videos before sections, like the content loader. Imports for
+    // different sections of the same video can still proceed together.
     const sectionIds = file.sections.map((s) => s.sectionId);
+    const videoIds = tx.select({ id: sections.videoId }).from(sections).where(inArray(sections.id, sectionIds));
+    const visible = await tx
+      .select({ id: videos.id })
+      .from(videos)
+      .where(and(inArray(videos.id, videoIds), videoVisible))
+      .orderBy(asc(videos.id))
+      .for("share");
     const rows = await tx
       .select({ id: sections.id })
       .from(sections)
-      .innerJoin(videos, eq(videos.id, sections.videoId))
-      .where(and(inArray(sections.id, sectionIds), eligible))
-      .orderBy(asc(videos.id), asc(sections.id))
-      .for("share");
+      .where(and(inArray(sections.id, sectionIds), inArray(sections.videoId, visible.map((v) => v.id)), notRejected))
+      .orderBy(asc(sections.id))
+      .for("update");
     const known = new Set(rows.map((row) => row.id));
-    const slugs = new Set(file.sections.filter((s) => known.has(s.sectionId)).flatMap((s) => s.topics));
+    // A separate statement gets a fresh snapshot after waiting for another
+    // import. Exclude its tags before creating even a single new topic.
+    const tags = await tx.select({ id: sectionTopics.sectionId }).from(sectionTopics).where(inArray(sectionTopics.sectionId, [...known]));
+    const tagged = new Set(tags.map((tag) => tag.id));
+    const pending = file.sections.filter((s) => known.has(s.sectionId) && !tagged.has(s.sectionId));
+    const slugs = new Set(pending.flatMap((s) => s.topics));
 
     const categoryIds = new Map(
       (await tx.select({ id: categories.id, slug: categories.slug }).from(categories)).map((c) => [c.slug, c.id]),
@@ -192,6 +227,7 @@ export async function importProposals(
         result.notes.push(`section ${proposal.sectionId}: not found or no longer eligible`);
         continue;
       }
+      if (tagged.has(proposal.sectionId)) continue;
       for (const slug of proposal.topics) {
         const topic = topicBySlug.get(slug);
         if (!topic) {

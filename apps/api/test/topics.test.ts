@@ -4,15 +4,17 @@
  * importing it only ever adds proposals, idempotently, leaving what the
  * streamer decided alone.
  */
-import { chmod, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { getTopic } from "../src/catalog/read.js";
+import { emptyCounts, loadStreamContent } from "../src/content/load.js";
 import { db } from "../src/db/client.js";
 import { categories, channels, sections, sectionTopics, topics, videos } from "../src/db/schema.js";
 import { main } from "../src/scripts/topics.js";
-import { importProposals, parseProposal, proposalInput, type ProposalFile } from "../src/topics/proposals.js";
+import { importProposals, parseProposal, proposalInput, type ProposalFile, type ProposalInput } from "../src/topics/proposals.js";
 import { useTestDatabase } from "./helpers/database.js";
 
 useTestDatabase();
@@ -72,12 +74,87 @@ describe("the agent's input", () => {
     expect((await proposalInput({ limit: 10 })).sections.map((s) => s.sectionId)).toEqual([ids.argo]);
     expect((await proposalInput({ limit: 1 })).sections).toHaveLength(1);
   });
+
+  it("continues within an undated video after the previous section leaves the queue", async () => {
+    await db().update(videos).set({ publishedAt: null });
+    const first = await proposalInput({ limit: 1 });
+    await importProposals(suggest("k3s"), by);
+    const second = await proposalInput({ limit: 1, after: first.nextCursor! });
+    expect(second.sections.map((s) => s.sectionId)).toEqual([ids.argo]);
+    expect(second.nextCursor).toBeNull();
+  });
+
+  it("rejects a malformed cursor instead of restarting the batch", async () => {
+    await expect(proposalInput({ limit: 1, after: "invalid" })).rejects.toThrow("Invalid --after cursor");
+  });
 });
 
 const by = { proposedBy: "claude", sourceRun: "claude-test" };
 const proposal = (file: Partial<ProposalFile>): ProposalFile => ({ topics: [], sections: [], ...file });
 
+function suggest(slug: string): ProposalFile {
+  return {
+    topics: [{ slug, name: `Generated ${slug}`, category: "devops", description: "Unreviewed", aliases: ["generated alias"] }],
+    sections: [{ sectionId: ids.k3s, topics: [slug], note: null }],
+  };
+}
+
+function loadReviewed(slug: string, entry?: { name: string; description: string }) {
+  return loadStreamContent(db(), {
+    video: {
+      externalId: "vid00000001", title: "Stream", kind: "live", publishedAt: "2026-12-01T18:00:00Z",
+      durationSeconds: 3600, description: "", thumbnailUrl: null,
+    },
+    sections: [{ startSeconds: 0, endSeconds: 600, title: "Installing k3s", summary: null, transcript: null, topics: [slug] }],
+  }, emptyCounts(), {
+    channel: { externalId: "UCchannel", title: "Asklog", handle: null },
+    check: "public",
+    catalog: entry && { topics: { [slug]: entry } },
+  });
+}
+
 describe("importing proposals", () => {
+  it.each([
+    { entry: { name: "Helm X Charts", description: "Reviewed copy" } },
+    { entry: undefined },
+  ])("publishes only reviewed topic metadata after a content load ($entry)", async ({ entry }) => {
+    const query = { slug: "helm-x", limit: 10, offset: 0 };
+    await importProposals(suggest(query.slug), by);
+    await expect(getTopic(query)).rejects.toThrow("No such topic");
+    await loadReviewed(query.slug, entry);
+    const { topic, stats } = await getTopic(query);
+    expect(stats.sections).toBe(1);
+    expect(topic).toMatchObject({ name: entry?.name ?? "Helm X", description: entry?.description ?? null, aliases: [], category: null });
+  });
+
+  it("drops a stale reply when a content load has tagged the exported section", async () => {
+    const input = await proposalInput({ limit: 1 });
+    expect(input.sections[0]?.sectionId).toBe(ids.k3s);
+    await loadReviewed("reviewed");
+    expect(await importProposals(suggest("late"), by)).toMatchObject({ topicsAdded: 0, tagsAdded: 0 });
+    expect(await db().select().from(topics)).toMatchObject([{ slug: "reviewed", status: "approved" }]);
+    expect(await db().select().from(sectionTopics)).toMatchObject([{ sectionId: ids.k3s, status: "approved" }]);
+  });
+
+  it("allows only one competing reply to create a topic and tag for a section", async () => {
+    // Keep the first import uncommitted until the other connection actually
+    // waits for it. The second must read the tags after that wait.
+    const { second } = await db().transaction(async (tx) => {
+      expect(await importProposals(suggest("first"), by, tx)).toMatchObject({ topicsAdded: 1, tagsAdded: 1 });
+      const second = importProposals(suggest("second"), by);
+      await vi.waitFor(async () => {
+        const waiting = await tx.execute(sql`
+          select 1 from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))
+        `);
+        expect(waiting.length).toBeGreaterThan(0);
+      }, { timeout: 5000 });
+      return { second };
+    });
+    expect(await second).toMatchObject({ topicsAdded: 0, tagsAdded: 0 });
+    expect(await db().select().from(topics)).toHaveLength(1);
+    expect(await db().select().from(sectionTopics)).toHaveLength(1);
+  });
+
   it("adds new topics and section tags as proposed, idempotently", async () => {
     const file = proposal({
       topics: [
@@ -181,6 +258,28 @@ describe("reading an agent's answer", () => {
 });
 
 describe("topics script", () => {
+  it("continues past an omitted section and can retry it from the beginning", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "asklog-export-"));
+    const file = join(dir, "batch.json");
+    const batch = async (...args: string[]): Promise<ProposalInput> => {
+      expect(await main(["export", "--limit", "1", "--out", file, ...args])).toBe(0);
+      return JSON.parse(await readFile(file, "utf8"));
+    };
+    try {
+      const first = await batch();
+      expect(first.sections.map((s) => s.sectionId)).toEqual([ids.k3s]);
+      await writeFile(file, JSON.stringify(proposal({})));
+      expect(await main(["import", file, "--by", "test"])).toBe(0);
+      expect(first.nextCursor).toBeTruthy();
+      const second = await batch("--after", first.nextCursor!);
+      expect(second.sections.map((s) => s.sectionId)).toEqual([ids.argo]);
+      expect(second.nextCursor).toBeNull();
+      expect((await batch()).sections).toEqual(first.sections);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it.each([[[]], [["propose"]], [["propose", "--agent", "gpt"]], [["import", "file.json"]], [["export", "--limit", "0"]]])(
     "exits 64 with usage for %j",
     async (argv) => {
@@ -222,14 +321,21 @@ process.stdin.on("data", (c) => (input += c)).on("end", () => {
     process.chdir(bin);
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     try {
-      expect(await main(["propose", "--agent", agent, "--dry-run"])).toBe(0);
+      expect(await main(["propose", "--agent", agent, "--dry-run", "--limit", "1"])).toBe(0);
+      const next = log.mock.calls.find(([line]) => line.includes("continue with --after"))?.[0].split(" ").at(-1);
+      expect(next).toBeTruthy();
+      expect(await main(["propose", "--agent", agent, "--dry-run", "--after", next!])).toBe(0);
+      const answers = await readdir(".topics");
+      expect(answers).toHaveLength(2);
+      const resumed = parseProposal(await readFile(join(".topics", answers.sort()[1]!), "utf8"));
+      expect(resumed.sections.map((s) => s.sectionId)).toEqual([ids.argo]);
       expect(await db().select().from(sectionTopics)).toEqual([]);
       expect(await main(["propose", "--agent", agent])).toBe(0);
 
       const tagged = await db().select({ sectionId: sectionTopics.sectionId, proposedBy: sectionTopics.proposedBy }).from(sectionTopics);
       expect(tagged.map((t) => t.sectionId).sort()).toEqual([ids.k3s, ids.argo].sort());
       expect(tagged.every((t) => t.proposedBy === agent)).toBe(true);
-      expect(await readdir(join(bin, ".topics"))).toHaveLength(2);
+      expect(await readdir(join(bin, ".topics"))).toHaveLength(3);
       expect(log).toHaveBeenCalledWith(expect.stringContaining("0 new topics, 2 section tags"));
     } finally {
       log.mockRestore();
