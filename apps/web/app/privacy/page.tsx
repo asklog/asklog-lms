@@ -26,9 +26,9 @@ export default function Page() {
           <li>your name, email address and profile picture link, as GitHub or Google share them;</li>
           <li>the ID GitHub or Google uses for you, so the same account opens next time;</li>
           <li>
-            the access and refresh tokens they hand back, encrypted, with their scopes and expiry times. They are
-            used once, while you sign in, to read your profile and email address, and never after that. No ID token
-            is kept.
+            the access and refresh tokens they hand back, encrypted, with their scopes and expiry times. Signing in
+            uses them to read your profile and email address; they are kept only because the sign-in library stores
+            them, and nothing on the site uses them after that. No ID token is kept.
           </li>
         </ul>
         <p>
@@ -36,22 +36,24 @@ export default function Page() {
           contacts or files. An account is only made for an email address the provider has verified.
         </p>
         <p>
-          A sign-in link sent by email works once and expires after {SIGN_IN_LINK_MINUTES} minutes. To stop abuse,
-          sign-in emails are counted per IP address and per email address; the email address is kept only as a
-          one-way hash for that count.
+          A sign-in link sent by email works once and expires after {SIGN_IN_LINK_MINUTES} minutes. Until then we keep
+          the address it was sent to and the page to return you to, whether or not you use it. To stop abuse,
+          sign-in emails are also counted per IP address and per email address, the address kept as a one-way hash
+          for that count.
         </p>
 
         <h2 className="t-h3">While you are signed in</h2>
         <p>
-          A session cookie on learn-api.asklog.ai keeps you signed in. It lasts 30 days and is renewed while you keep
-          using the site, so a session ends after 30 days without a visit, or when you sign out. With each session we
-          keep the IP address and browser it was started from.
+          A session cookie on learn-api.asklog.ai keeps you signed in. It lasts 30 days and is renewed at most once a
+          day while you keep using the site, so it ends about 30 days after your last visit, or when you sign out.
+          With each session we keep the IP address and browser it was started from.
         </p>
 
         <h2 className="t-h3">Your progress</h2>
         <p>
-          The courses you start, and for each section or video you play: where to resume and whether you finished
-          it. For each course, the last lesson you made progress in.
+          The courses you start, and for each lesson you play in a course: where to resume and whether you finished
+          it. For each course, the last lesson you made progress in. Sections played from search or a topic are not
+          recorded.
         </p>
 
         <h2 className="t-h3">In your browser only</h2>
@@ -64,11 +66,11 @@ export default function Page() {
         <h2 className="t-h3">Who else is involved</h2>
         <ul>
           <li>GitHub or Google, when you sign in with them, under their own privacy policies.</li>
-          <li>Resend, which delivers sign-in emails, when you ask for one.</li>
+          <li>Resend, which delivers sign-in emails, when you ask for one: it sees your address and the link.</li>
           <li>
             YouTube, which hosts every video. Thumbnails load from YouTube as you browse, and opening a lesson loads
-            YouTube&apos;s player from youtube-nocookie.com. YouTube&apos;s own privacy policy applies to that,
-            including any ads it shows in its player.
+            YouTube&apos;s player script from youtube.com and the video from youtube-nocookie.com, before you press
+            play. YouTube&apos;s own privacy policy applies to that, including any ads it shows in its player.
           </li>
         </ul>
         <p>
