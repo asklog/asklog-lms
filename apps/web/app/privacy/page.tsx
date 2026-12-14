@@ -26,9 +26,9 @@ export default function Page() {
           <li>your name, email address and profile picture link, as GitHub or Google share them;</li>
           <li>the ID GitHub or Google uses for you, so the same account opens next time;</li>
           <li>
-            the access and refresh tokens they hand back, encrypted, with their scopes and expiry times. Signing in
-            uses them to read your profile and email address; they are kept only because the sign-in library stores
-            them, and nothing on the site uses them after that. No ID token is kept.
+            the access and refresh tokens they hand back, encrypted, with their scopes and expiry times. They are
+            kept because the sign-in library stores them; asklog learn has no feature that acts on your GitHub or
+            Google account. No ID token is kept.
           </li>
         </ul>
         <p>
@@ -36,10 +36,10 @@ export default function Page() {
           contacts or files. An account is only made for an email address the provider has verified.
         </p>
         <p>
-          A sign-in link sent by email works once and expires after {SIGN_IN_LINK_MINUTES} minutes. Until then we keep
-          the address it was sent to and the page to return you to, whether or not you use it. To stop abuse,
-          sign-in emails are also counted per IP address and per email address, the address kept as a one-way hash
-          for that count.
+          A sign-in link sent by email works once and expires after {SIGN_IN_LINK_MINUTES} minutes. We keep the
+          address it was sent to, with a hashed copy of the link, until it is used or, once expired, cleared away.
+          The page to return you to travels in the link itself, and while you sign in with GitHub or Google it is
+          held briefly with the sign-in attempt.
         </p>
 
         <h2 className="t-h3">While you are signed in</h2>
@@ -47,6 +47,10 @@ export default function Page() {
           A session cookie on learn-api.asklog.ai keeps you signed in. It lasts 30 days and is renewed at most once a
           day while you keep using the site, so it ends about 30 days after your last visit, or when you sign out.
           With each session we keep the IP address and browser it was started from.
+        </p>
+        <p>
+          To stop abuse, requests are counted per IP address for a short time, and sign-in emails also per email
+          address, kept as a one-way hash for that count.
         </p>
 
         <h2 className="t-h3">Your progress</h2>
