@@ -3,12 +3,12 @@
  * reconcile from the channel's RSS feed and oEmbed, idempotency,
  * and how a run is recorded, including when it fails.
  */
-import type { UnavailableReason } from "@asklog-lms/contracts";
 import { describe, expect, it, vi } from "vitest";
-import type { ParsedChapter } from "../src/ingest/chapters.js";
+import { parseChapters, type ParsedChapter } from "../src/ingest/chapters.js";
 import {
   runIngest,
   startIngestRun,
+  type Availability,
   type IngestContext,
   type IngestCounts,
   type IngestStore,
@@ -37,7 +37,6 @@ class MemoryStore implements IngestStore {
     return [...this.videos.values()].map((v) => ({
       externalId: v.externalId,
       channelId: CHANNEL,
-      availability: v.availability.available ? "available" as const : "unavailable" as const,
     }));
   }
   async saveVideo(_channel: string, video: VideoSnapshot, at: Date) {
@@ -50,11 +49,13 @@ class MemoryStore implements IngestStore {
     });
     return video.availability;
   }
-  async markUnavailable(id: string, reason: UnavailableReason) {
-    const stored = this.videos.get(id);
-    if (stored) stored.availability = { available: false, reason };
+  async reconcileVideo(id: string, status: Availability) {
+    this.videos.get(id)!.availability = status;
+    return status.available ? "available" as const : "unavailable" as const;
   }
-  async saveChapterSections(id: string, chapters: ParsedChapter[]) {
+  async saveChapterSections(id: string) {
+    const video = this.videos.get(id)!;
+    const chapters = parseChapters(video.description, video.durationSeconds);
     this.sections.set(id, chapters);
     return chapters.length;
   }
