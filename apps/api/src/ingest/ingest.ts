@@ -1,5 +1,4 @@
 import type { IngestRunKind, IngestRunTrigger, PrivacyStatus, UnavailableReason, VideoKind } from "@asklog-lms/contracts";
-import { parseChapters, type ParsedChapter } from "./chapters.js";
 import { ingestContext } from "./config.js";
 import type { EmbedStatus, YouTubeFeed } from "./youtube/feed.js";
 
@@ -57,7 +56,7 @@ export interface IngestCounts {
 export interface IngestStore {
   upsertChannel(channel: { externalId: string; handle: string | null; title: string }): Promise<void>;
   /** Every stored video of the channel, and every video a course references. */
-  knownVideos(channelExternalId: string): Promise<{ externalId: string; channelId: string; availability: "available" | "unavailable" }[]>;
+  knownVideos(channelExternalId: string): Promise<{ externalId: string; channelId: string }[]>;
   /**
    * Inserts or updates a video, stamping it as seen at `at`. Leaves the
    * streamer's own fields (exclusion, playback confirmation) alone, and
@@ -67,18 +66,17 @@ export interface IngestStore {
    * not known yet (the feed gives none).
    */
   saveVideo(channelExternalId: string, video: VideoSnapshot, at: Date): Promise<Availability>;
-  /** Flags a stored video unavailable; does nothing for a video not stored. */
-  markUnavailable(videoExternalId: string, reason: UnavailableReason, at: Date): Promise<void>;
+  /** Apply a listing and embed check outside RSS, returning the availability stored under lock. */
+  reconcileVideo(videoExternalId: string, status: Availability, at: Date): Promise<"available" | "unavailable">;
   /**
-   * Makes the video's chapter sections match `chapters`, keyed by start time.
-   * A last chapter without an end gets the video's stored length when that
-   * is known, and otherwise stays open (it plays to the video's end).
+   * Parse the stored description with the video's current length and match
+   * chapter sections by start time. An unknown length leaves the last end open.
    * Sections the streamer approved or edited are kept. Once the video has
    * sections that are not chapters (stream content, the streamer's), no
    * chapter sections are written. Returns how many chapter sections it keeps
    * in line.
    */
-  saveChapterSections(videoExternalId: string, chapters: ParsedChapter[]): Promise<number>;
+  saveChapterSections(videoExternalId: string): Promise<number>;
   /** Records a new run as running; refuses if another run is still running. */
   startRun(run: { kind: IngestKind; trigger: IngestTrigger; triggeredBy: string | null }): Promise<string>;
   finishRun(runId: string, outcome: { counts: IngestCounts; error: string | null }): Promise<void>;
@@ -199,19 +197,16 @@ async function ingestFromFeed(context: IngestContext, kind: IngestKind, counts: 
     // Chapters seed sections for any video YouTube plays, before its length is known.
     if (status.available) {
       signal.throwIfAborted();
-      const chapters = parseChapters(video.description, null);
-      counts.sections += await store.saveChapterSections(video.id, chapters);
+      counts.sections += await store.saveChapterSections(video.id);
     }
   }
 
   for (const [i, video] of missing.entries()) {
     signal.throwIfAborted();
     const status = statuses[channel.videos.length + i]!;
-    if (!status.available) await store.markUnavailable(video.externalId, status.reason, now());
+    const stored = await store.reconcileVideo(video.externalId, status, now());
     counts.checked++;
-    // An older video held for review or missing a length stays held.
-    if (status.available && video.availability === "available") counts.available++;
-    else counts.unavailable++;
+    counts[stored]++;
   }
 }
 

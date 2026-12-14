@@ -9,11 +9,14 @@
 import { and, eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import { db } from "../src/db/client.js";
-import { channels, courseModules, courses, ingestRuns, lessons, progress, sections, users, videos } from "../src/db/schema.js";
+import { channels, courseModules, courses, ingestRuns, lessons, progress, sections, sectionTopics, topics, users, videos } from "../src/db/schema.js";
+import { updateVideo } from "../src/functions/admin/videos.js";
 import { runIngest, type IngestContext } from "../src/ingest/ingest.js";
 import { IngestRunActiveError, ingestStore } from "../src/ingest/store.js";
 import type { EmbedStatus, FeedVideo, YouTubeFeed } from "../src/ingest/youtube/feed.js";
+import { channelListing } from "../src/ingest/youtube/listing.js";
 import { useTestDatabase } from "./helpers/database.js";
+import { lockup, more, page, serving } from "./helpers/youtube-listing.js";
 
 useTestDatabase();
 
@@ -78,7 +81,7 @@ async function courseUsing(externalId: string) {
 beforeEach(async () => {
   clock = new Date("2026-12-07T03:00:00Z");
   // The api's login may change rows but not truncate.
-  for (const table of [ingestRuns, lessons, courseModules, courses, progress, users, sections, videos, channels]) await db().delete(table);
+  for (const table of [ingestRuns, lessons, courseModules, courses, progress, users, sections, topics, videos, channels]) await db().delete(table);
 });
 
 describe("an RSS run", () => {
@@ -107,6 +110,18 @@ describe("an RSS run", () => {
       { start: 300, end: 1200, title: "Setting up k3s", status: "proposed", source: "chapter" },
       { start: 1200, end: null, title: "Argo CD sync", status: "proposed", source: "chapter" },
     ]);
+  });
+
+  it.each(["1:05", "0:51"])("rejects all chapter seeds if the last starts at %s on a 60-second video", async (last) => {
+    const source = { feed: feed([feedVideo("vid00000001", { description: `0:00 Intro\n0:30 Middle\n${last} End` })]) };
+    await run(source);
+    expect(await sectionsOf("vid00000001")).toHaveLength(3);
+    await giveLength("vid00000001", 60);
+
+    const { counts } = await run(source);
+    expect(await sectionsOf("vid00000001")).toEqual([]);
+    expect((await video("vid00000001"))!.chapters).toEqual([]);
+    expect(counts.sections).toBe(0);
   });
 
   it("is idempotent", async () => {
@@ -196,6 +211,27 @@ describe("the streamer's decisions", () => {
     expect(counts.sections).toBe(0);
   });
 
+  it.each(["timestamps removed", "manual cut"])("keeps reviewed topic tags on proposed chapters after %s", async (change) => {
+    const source = { feed: feed([feedVideo("vid00000001")]) };
+    await run(source);
+    const chapters = await db().select().from(sections).orderBy(sections.startSeconds);
+    const [topic] = await db().insert(topics).values({ slug: "k3s", name: "k3s" }).returning();
+    const links = (["approved", "rejected", "proposed"] as const).map((status, i) => ({
+      sectionId: chapters[i]!.id, topicId: topic!.id, status,
+    }));
+    await db().insert(sectionTopics).values(links);
+
+    if (change === "manual cut") {
+      await db().insert(sections).values({ videoId: chapters[0]!.videoId, startSeconds: 600, title: "Mine", source: "manual" });
+      await run(source);
+    } else {
+      await run({ feed: feed([feedVideo("vid00000001", { description: "" })]) });
+    }
+
+    const remaining = await db().select().from(sectionTopics).orderBy(sectionTopics.status);
+    expect(remaining).toMatchObject(links.slice(0, 2));
+  });
+
   it("keeps progress on a chapter that disappears", async () => {
     await run({ feed: feed([feedVideo("vid00000001")]) });
     const [chapter] = await db().select().from(sections).where(eq(sections.startSeconds, 300));
@@ -222,6 +258,35 @@ describe("the streamer's decisions", () => {
 });
 
 describe("a video that goes away", () => {
+  it.each([
+    { name: "selected grid", items: [], pageNumber: 1 },
+    { name: "continuation", items: [lockup("live0000001"), more("next")], pageNumber: 2 },
+  ])("fails before catalog writes on an empty $name despite a nonempty Videos tab", async ({ items, pageNumber }) => {
+    const id = "vid00000001";
+    const source = { feed: feed([feedVideo(id)]) };
+    await run(source);
+    await giveLength(id);
+    await run(source);
+    await db().update(videos).set({ playbackConfirmedAt: clock, playbackConfirmedBy: "subham" });
+    await db().update(sections).set({ transcriptText: "original" });
+    const before = await video(id);
+    const channelsBefore = await db().select().from(channels);
+    const { fetch } = serving({
+      streams: page("streams", items, CHANNEL),
+      videos: page("videos", [lockup("upload00001")], CHANNEL),
+    }, { next: [] });
+    const nightly = run({
+      feed: feed([feedVideo("upload00001")]),
+      listPublic: (channel, signal) => channelListing(channel, { fetch, signal }),
+    }, "reconcile");
+
+    await expect(nightly).rejects.toThrow(`streams, page ${pageNumber}: empty`);
+    expect(await db().select().from(channels)).toEqual(channelsBefore);
+    expect(await video("upload00001")).toBeUndefined();
+    expect(await video(id)).toEqual(before);
+    expect(await db().select({ text: sections.transcriptText }).from(sections)).toEqual(Array(3).fill({ text: "original" }));
+  });
+
   it("is withdrawn: unconfirmed, transcripts cleared, flagged when a course uses it", async () => {
     await run({ feed: feed([feedVideo("vid00000001"), feedVideo("vid00000002")]) });
     await giveLength("vid00000001");
@@ -274,6 +339,57 @@ describe("a video that goes away", () => {
     });
   });
 
+  it.each(["unlisted", "not_embeddable"] as const)("restores a video withdrawn as %s outside RSS for fresh confirmation", async (reason) => {
+    const id = "vid00000001";
+    const source = { feed: feed([feedVideo(id)]) };
+    await run(source);
+    await giveLength(id);
+    await run(source);
+    await db().update(videos).set({ playbackConfirmedAt: clock, playbackConfirmedBy: "subham", excluded: true });
+    await run({ feed: feed([], { [id]: reason === "unlisted" ? "embeddable" : reason }) }, "reconcile");
+    expect(await video(id)).toMatchObject({ unavailableReason: reason, playbackConfirmedAt: null });
+
+    const returned = { feed: feed([]), listPublic: async () => new Set([id]) };
+    const { counts } = await run(returned, "reconcile");
+    expect(await video(id)).toMatchObject({
+      availability: "available", unavailableReason: null, unavailableSince: null,
+      privacyStatus: "public", embeddable: true, playbackConfirmedAt: null, playbackConfirmedBy: null, excluded: true,
+    });
+    expect(counts).toEqual({ checked: 1, available: 1, unavailable: 0, sections: 0 });
+
+    const confirmed = await updateVideo(db(), (await video(id))!.id, { playbackConfirmed: true }, "subham");
+    expect(confirmed.playbackConfirmedBy).toBe("subham");
+    await run(returned, "reconcile");
+    expect((await video(id))!.playbackConfirmedAt?.toISOString()).toEqual(confirmed.playbackConfirmedAt);
+  });
+
+  it("keeps a returning video unavailable until its length is known", async () => {
+    const id = "vid00000001";
+    await run({ feed: feed([feedVideo(id)]) });
+    await run({ feed: feed([]) }, "reconcile");
+    const { counts } = await run({ feed: feed([]), listPublic: async () => new Set([id]) }, "reconcile");
+    expect(counts).toMatchObject({ available: 0, unavailable: 1 });
+    expect((await video(id))!.availability).toBe("unavailable");
+  });
+
+  it("respects a separate hold applied while checking the listing", async () => {
+    const id = "vid00000001";
+    const source = { feed: feed([feedVideo(id)]) };
+    await run(source);
+    await giveLength(id);
+    await run(source);
+
+    const { counts } = await run({
+      feed: feed([]),
+      listPublic: async () => {
+        await db().update(videos).set({ availability: "unavailable", unavailableReason: "other_channel", unavailableSince: clock });
+        return new Set([id]);
+      },
+    }, "reconcile");
+    expect(counts).toMatchObject({ available: 0, unavailable: 1 });
+    expect((await video(id))!.unavailableReason).toBe("other_channel");
+  });
+
   it("reconcile also checks course videos from other channels", async () => {
     await run({ feed: feed([]) });
     const [other] = await db().insert(channels).values({ externalId: "UCsomeoneelse", title: "Someone else" }).returning();
@@ -289,15 +405,20 @@ describe("a video that goes away", () => {
     });
     await courseUsing("vid00000009");
 
-    await run({
+    const listed = {
       feed: feed([]),
-      listPublic: async (id) => new Set(id === other!.externalId ? ["vid00000009"] : ["other"]),
-    }, "reconcile");
+      listPublic: async (id: string) => new Set(id === other!.externalId ? ["vid00000009"] : ["other"]),
+    };
+    await run(listed, "reconcile");
     expect(await video("vid00000009")).toMatchObject({ availability: "available", flaggedAt: null });
 
     await run({ feed: feed([], { vid00000009: "removed" }) }, "reconcile");
 
     expect(await video("vid00000009")).toMatchObject({ availability: "unavailable", unavailableReason: "removed", flaggedAt: clock });
+
+    const { counts } = await run(listed, "reconcile");
+    expect(await video("vid00000009")).toMatchObject({ availability: "available", playbackConfirmedAt: null, flaggedAt: clock });
+    expect(counts).toMatchObject({ checked: 1, available: 1 });
   });
 });
 

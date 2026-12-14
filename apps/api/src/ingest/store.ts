@@ -13,8 +13,8 @@ import type { Chapter } from "@asklog-lms/contracts";
 import { and, eq, inArray, isNull, ne, notInArray, or, sql } from "drizzle-orm";
 import { db as sharedDb, type Db } from "../db/client.js";
 import { violatesUnique } from "../db/errors.js";
-import { channels, ingestRuns, lessons, progress, sections, videos } from "../db/schema.js";
-import type { ParsedChapter } from "./chapters.js";
+import { channels, ingestRuns, lessons, progress, sections, sectionTopics, videos } from "../db/schema.js";
+import { parseChapters } from "./chapters.js";
 import type { Availability, IngestCounts, IngestKind, IngestStore, IngestTrigger } from "./ingest.js";
 
 /** Starting a run while another one runs. */
@@ -46,7 +46,7 @@ export function ingestStore(database: () => Db = sharedDb): IngestStore {
 
     async knownVideos(channelExternalId) {
       return database()
-        .select({ externalId: videos.externalId, channelId: channels.externalId, availability: videos.availability })
+        .select({ externalId: videos.externalId, channelId: channels.externalId })
         .from(videos)
         .innerJoin(channels, eq(channels.id, videos.channelId))
         .where(
@@ -101,41 +101,65 @@ export function ingestStore(database: () => Db = sharedDb): IngestStore {
       });
     },
 
-    async markUnavailable(videoExternalId, reason, at) {
-      await database().transaction(async (tx) => {
-        const before = (await storedVideo(tx, videoExternalId))?.availability ?? null;
-        if (before === null) return;
-        const [row] = await tx
+    async reconcileVideo(videoExternalId, status, at) {
+      return database().transaction(async (tx) => {
+        const stored = await storedVideo(tx, videoExternalId);
+        if (!stored) throw new Error(`Video ${videoExternalId} is not stored`);
+
+        // Recheck after locking: a loader or an admin may have acted during
+        // the network checks. A listing cannot lift a channel restriction.
+        if (stored.unavailableReason === "other_channel") return "unavailable";
+        if (status.available) {
+          if (stored.availability === "available") return "available";
+          if (!stored.durationSeconds || stored.unavailableReason === "not_ready") return "unavailable";
+          await tx
+            .update(videos)
+            .set({
+              availability: "available",
+              unavailableReason: null,
+              unavailableSince: null,
+              privacyStatus: "public",
+              embeddable: true,
+              playbackConfirmedAt: null,
+              playbackConfirmedBy: null,
+              lastSeenAt: at,
+              updatedAt: at,
+            })
+            .where(eq(videos.id, stored.id));
+          return "available";
+        }
+
+        await tx
           .update(videos)
           .set({
             availability: "unavailable",
-            unavailableReason: reason,
-            ...(reason === "unlisted" && { privacyStatus: "unlisted" as const }),
-            ...(reason === "not_embeddable" && { embeddable: false }),
-            unavailableSince: sql`coalesce(${videos.unavailableSince}, ${at.toISOString()}::timestamptz)`,
+            unavailableReason: status.reason,
+            ...(status.reason === "unlisted" && { privacyStatus: "unlisted" as const }),
+            ...(status.reason === "not_embeddable" && { embeddable: false }),
+            unavailableSince: stored.unavailableSince ?? at,
             updatedAt: at,
           })
-          .where(eq(videos.externalId, videoExternalId))
-          .returning({ id: videos.id });
-        if (before === "available") await withdraw(tx, row!.id, at);
+          .where(eq(videos.id, stored.id));
+        if (stored.availability === "available") await withdraw(tx, stored.id, at);
+        return "unavailable";
       });
     },
 
-    async saveChapterSections(videoExternalId, chapters) {
+    async saveChapterSections(videoExternalId) {
       return database().transaction(async (tx) => {
         const [video] = await tx
-          .select({ id: videos.id, durationSeconds: videos.durationSeconds })
+          .select({ id: videos.id, description: videos.description, durationSeconds: videos.durationSeconds })
           .from(videos)
           .where(eq(videos.externalId, videoExternalId))
           .for("update");
         if (!video) throw new Error(`Video ${videoExternalId} is not stored`);
 
-        const spans = withKnownEnd(chapters, video.durationSeconds);
+        const spans = parseChapters(video.description, video.durationSeconds);
         // Stored chapters have every end known; until the length is, none are.
         const complete = spans.every((c): c is Chapter => c.endSeconds !== null);
         await tx
           .update(videos)
-          .set({ chapters: complete ? spans.map((c) => ({ title: c.title, startSeconds: c.startSeconds, endSeconds: c.endSeconds! })) : [] })
+          .set({ chapters: complete ? spans : [] })
           .where(eq(videos.id, video.id));
 
         // Chapters only seed sections: once the video has sections from the
@@ -172,8 +196,8 @@ export function ingestStore(database: () => Db = sharedDb): IngestStore {
             });
         }
 
-        // Chapters gone from the description take their unreviewed sections
-        // with them, unless a course already uses one.
+        // A proposed chapter can already have reviewed tags, learner
+        // progress or a lesson. Deleting it would also delete its tags.
         const starts = seeds.map((c) => c.startSeconds);
         await tx
           .delete(sections)
@@ -183,6 +207,7 @@ export function ingestStore(database: () => Db = sharedDb): IngestStore {
               eq(sections.source, "chapter"),
               eq(sections.status, "proposed"),
               starts.length > 0 ? notInArray(sections.startSeconds, starts) : undefined,
+              sql`not exists (select 1 from ${sectionTopics} where ${sectionTopics.sectionId} = ${sections.id} and ${sectionTopics.status} <> 'proposed')`,
               sql`not exists (select 1 from ${progress} where ${progress.sectionId} = ${sections.id})`,
               sql`not exists (select 1 from ${lessons} where ${lessons.sectionId} = ${sections.id})`,
             ),
@@ -224,7 +249,17 @@ export function ingestStore(database: () => Db = sharedDb): IngestStore {
 
 async function storedVideo(tx: Tx, externalId: string) {
   const [row] = await tx
-    .select()
+    .select({
+      id: videos.id,
+      channelId: videos.channelId,
+      availability: videos.availability,
+      unavailableReason: videos.unavailableReason,
+      unavailableSince: videos.unavailableSince,
+      durationSeconds: videos.durationSeconds,
+      kind: videos.kind,
+      thumbnailUrl: videos.thumbnailUrl,
+      viewCount: videos.viewCount,
+    })
     .from(videos)
     .where(eq(videos.externalId, externalId))
     .for("update");
@@ -248,13 +283,4 @@ async function withdraw(tx: Tx, videoId: string, at: Date): Promise<void> {
         or(isNull(videos.flaggedAt), sql`${videos.flagResolvedAt} is not null`),
       ),
     );
-}
-
-/** Closes an open last chapter with the video's length, when that is known. */
-function withKnownEnd(chapters: ParsedChapter[], durationSeconds: number | null): ParsedChapter[] {
-  return chapters.map((c) =>
-    c.endSeconds === null && durationSeconds !== null && durationSeconds > c.startSeconds
-      ? { ...c, endSeconds: durationSeconds }
-      : c,
-  );
 }

@@ -141,6 +141,9 @@ function items(list: unknown[], where: string): Items {
       throw new Error(`YouTube channel page ${where}: item ${i + 1} is not a video`);
     }
   }
+  // Only an absent tab may be skipped. An empty grid or continuation
+  // cannot establish that older videos have disappeared.
+  if (found.videos.length === 0) throw new Error(`YouTube channel page ${where}: empty video page`);
   return found;
 }
 
