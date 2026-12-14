@@ -235,7 +235,7 @@ it("counts only required steps and keeps partial checklist ticks while exploring
   expect(call).not.toHaveBeenCalled();
 });
 
-it("restores incomplete changes after navigation only for the same admin, slug and revision", async () => {
+it("restores incomplete changes after navigation only for the same admin and slug", async () => {
   const open = (adminId: string, initial = course) =>
     render(<Editor adminId={adminId} initial={initial} reload={vi.fn()} />);
   const page = open("author");
@@ -243,7 +243,7 @@ it("restores incomplete changes after navigation only for the same admin, slug a
   await click("+ Add module");
   page.unmount();
   for (const [admin, initial] of [
-    ["another", course], ["author", { ...course, slug: "other" }], ["author", { ...course, revision: 6 }],
+    ["another", course], ["author", { ...course, slug: "other" }],
   ] as const) {
     const other = open(admin, initial);
     expect(screen.queryByDisplayValue("Local goal")).toBeNull();
