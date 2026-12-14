@@ -11,6 +11,7 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/Button";
+import { Icon } from "@/components/ui/Icon";
 import { FilterChip } from "@/components/ui/Chip";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/States";
 import { adminCall, failureText } from "@/lib/admin";
@@ -20,7 +21,7 @@ import { Status } from "./TopicReview";
 
 const LABELS: Record<AdminVideoFilter, string> = {
   flagged: "Flagged",
-  unconfirmed: "Waiting for confirmation",
+  unconfirmed: "To confirm",
   all: "All videos",
 };
 
@@ -39,39 +40,47 @@ function isFilter(value: string | null): value is AdminVideoFilter {
 /** Videos for the streamer's attention: flags to resolve and playback to confirm. */
 export function VideoReview() {
   const params = useSearchParams();
-  const router = useRouter();
-  const path = usePathname();
   const asked = params.get("filter");
   const filter: AdminVideoFilter = isFilter(asked) ? asked : "flagged";
-  const [pages, setPages] = useState(1);
+  return <VideoList key={filter} filter={filter} />;
+}
+
+function matches(video: AdminVideo, filter: AdminVideoFilter) {
+  if (filter === "flagged") return video.flaggedAt !== null && video.flagResolvedAt === null;
+  if (filter === "unconfirmed") return video.availability === "available" && !video.playbackConfirmedAt && !video.excluded;
+  return true;
+}
+
+function VideoList({ filter }: { filter: AdminVideoFilter }) {
+  const router = useRouter();
+  const path = usePathname();
+  const [page, setPage] = useState({ offset: 0 });
   const loaded = useLoad(
-    () => adminCall<AdminVideosOutput>("videos", { filter, limit: PAGE, offset: (pages - 1) * PAGE }),
-    [filter, pages],
+    () => adminCall<AdminVideosOutput>("videos", { filter, limit: PAGE, offset: page.offset }),
+    [filter, page],
   );
   const [videos, setVideos] = useState<AdminVideo[]>([]);
-  // The answer itself, not the hook's result (a new object each render), says when a page arrived.
+  const [flaggedCount, setFlaggedCount] = useState(0);
   const answer = loaded.status === "ready" ? loaded.data : undefined;
   useEffect(() => {
     if (!answer) return;
-    const page = answer.videos;
-    setVideos((shown) => (pages === 1 ? page : [...shown, ...page.filter((x) => !shown.some((s) => s.id === x.id))]));
-    // `pages` is read with the answer, not watched.
+    setVideos((shown) => [...shown, ...answer.videos.filter((x) => !shown.some((s) => s.id === x.id))]);
+    setFlaggedCount(answer.flaggedCount);
   }, [answer]);
 
-  // Flags resolved on this page since the count was read.
-  const [resolvedHere, setResolvedHere] = useState(0);
-  const flaggedCount = answer ? Math.max(0, answer.flaggedCount - resolvedHere) : 0;
   const replace = (video: AdminVideo) => {
     const before = videos.find((v) => v.id === video.id);
-    if (before?.flagResolvedAt === null && video.flagResolvedAt !== null) setResolvedHere((n) => n + 1);
+    if (before && matches(before, "flagged") && !matches(video, "flagged")) setFlaggedCount((n) => Math.max(0, n - 1));
     setVideos((all) => all.map((v) => (v.id === video.id ? video : v)));
   };
   const choose = (next: AdminVideoFilter) => {
-    setPages(1);
-    setVideos([]);
-    setResolvedHere(0);
-    router.replace(next === "flagged" ? path : `${path}?filter=${next}`);
+    if (next !== filter) router.replace(next === "flagged" ? path : `${path}?filter=${next}`);
   };
+
+  // A confirmed, hidden or resolved video can leave the list before we page.
+  function more() {
+    setPage({ offset: videos.filter((video) => matches(video, filter)).length });
+  }
 
   return (
     <>
@@ -89,7 +98,7 @@ export function VideoReview() {
           {failureText(loaded.error)}
         </ErrorState>
       )}
-      {loaded.status === "ready" && videos.length === 0 && <EmptyState title={EMPTY[filter][0]}>{EMPTY[filter][1]}</EmptyState>}
+      {answer?.videos.length === 0 && videos.length === 0 && <EmptyState title={EMPTY[filter][0]}>{EMPTY[filter][1]}</EmptyState>}
       {videos.length > 0 && (
         <ul className={styles.list} aria-label={LABELS[filter]}>
           {videos.map((video) => (
@@ -99,7 +108,7 @@ export function VideoReview() {
       )}
       {loaded.status === "ready" && loaded.data.page.hasMore && (
         <div className={styles.toolbar} style={{ marginTop: 20 }}>
-          <Button onClick={() => setPages((n) => n + 1)}>Show more videos</Button>
+          <Button onClick={more}>Show more videos</Button>
         </div>
       )}
     </>
@@ -118,7 +127,7 @@ function VideoCard({ video, onChange }: { video: AdminVideo; onChange: (video: A
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [resolution, setResolution] = useState("");
-  const flagOpen = video.flaggedAt !== null && video.flagResolvedAt === null;
+  const flagOpen = matches(video, "flagged");
 
   async function act(fn: string, input: object) {
     setBusy(true);
@@ -150,7 +159,9 @@ function VideoCard({ video, onChange }: { video: AdminVideo; onChange: (video: A
         {video.thumbnailUrl ? (
           <img className={styles.thumb} src={video.thumbnailUrl} alt="" loading="lazy" />
         ) : (
-          <span className={styles.thumb} aria-hidden="true" />
+          <span className={styles.thumb} aria-hidden="true">
+            <Icon name={video.availability === "available" ? "play" : "videoOff"} size={22} />
+          </span>
         )}
         <div style={{ minWidth: 0 }}>
           <div className={styles.cardHead}>
@@ -222,7 +233,7 @@ function VideoCard({ video, onChange }: { video: AdminVideo; onChange: (video: A
               <input
                 id={`resolution-${video.id}`}
                 className={styles.input}
-                placeholder="How you resolved it, such as “replaced the lesson”"
+                placeholder="How you resolved it"
                 maxLength={1000}
                 value={resolution}
                 onChange={(e) => setResolution(e.target.value)}

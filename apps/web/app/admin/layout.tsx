@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
-import type { ReactNode } from "react";
+import { Suspense, type ReactNode } from "react";
+import { LoadingState } from "@/components/ui/States";
 import { AdminGate } from "@/components/admin/AdminGate";
 import { AdminNav } from "@/components/admin/AdminNav";
 import styles from "@/components/admin/Admin.module.css";
@@ -15,10 +16,12 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
       <p className="t-eyebrow c-3" style={{ marginBottom: 16 }}>
         Streamer admin
       </p>
-      <AdminGate>
-        <AdminNav />
-        {children}
-      </AdminGate>
+      <Suspense fallback={<LoadingState label="Checking your account" rows={2} />}>
+        <AdminGate>
+          <AdminNav />
+          {children}
+        </AdminGate>
+      </Suspense>
     </main>
   );
 }

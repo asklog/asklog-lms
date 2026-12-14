@@ -7,6 +7,7 @@ import { useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/Button";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/States";
 import { adminCall, failureText } from "@/lib/admin";
+import { courseHref } from "@/lib/links";
 import { useLoad } from "@/lib/useLoad";
 import styles from "./Admin.module.css";
 import { Status } from "./TopicReview";
@@ -53,7 +54,7 @@ export function CourseList() {
                     )}
                   </h2>
                   <p className={styles.meta}>
-                    /courses/{course.slug} · {course.lessonCount} {course.lessonCount === 1 ? "lesson" : "lessons"}
+                    {courseHref(course.slug)} · {course.lessonCount} {course.lessonCount === 1 ? "lesson" : "lessons"}
                   </p>
                 </div>
                 <Button size="sm" href={`/admin/course?id=${course.id}`}>

@@ -18,6 +18,14 @@ export class AdminError extends Error {
   }
 }
 
+// A session can expire or lose its admin role while a page is open.
+const access = new EventTarget();
+
+export function onAdminRefusal(recheck: () => void) {
+  access.addEventListener("refused", recheck);
+  return () => access.removeEventListener("refused", recheck);
+}
+
 let client: CallApi | undefined;
 
 /** Calls `admin/<fn>` and answers its output, or throws an AdminError. */
@@ -25,6 +33,9 @@ export async function adminCall<T>(fn: string, input: object = {}): Promise<T> {
   client ??= createApiClient({ baseUrl: API_URL, credentials: "include" });
   const result = await client<T>(`admin/${fn}`, input);
   if (result.ok) return result.output;
+  if (fn !== "session" && (result.code === "UNAUTHENTICATED" || result.code === "FORBIDDEN")) {
+    access.dispatchEvent(new Event("refused"));
+  }
   throw new AdminError(result.code ?? result.kind, result.message);
 }
 

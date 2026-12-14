@@ -12,12 +12,13 @@ import {
 } from "@asklog-lms/contracts";
 import { formatTimecode } from "@asklog-lms/design";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/Button";
 import { FilterChip } from "@/components/ui/Chip";
 import { Icon } from "@/components/ui/Icon";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/States";
 import { AdminError, adminCall, failureText } from "@/lib/admin";
+import { courseHref } from "@/lib/links";
 import { useLoad } from "@/lib/useLoad";
 import styles from "./Admin.module.css";
 import { Status } from "./TopicReview";
@@ -99,15 +100,8 @@ function move<T>(list: T[], from: number, to: number): T[] {
 
 /** The course editor, for the course named by `?id=`. */
 export function CourseEditor() {
-  const id = useSearchParams().get("id") ?? "";
+  const id = useSearchParams().get("id")?.toLowerCase() ?? "";
   const loaded = useLoad(() => adminCall<AdminCourse>("course", { courseId: id }), [id]);
-  const [course, setCourse] = useState<AdminCourse | null>(null);
-  // The answer itself, not the hook's result (a new object each render), says when it arrived.
-  const answer = loaded.status === "ready" ? loaded.data : undefined;
-  useEffect(() => {
-    if (answer) setCourse(answer);
-  }, [answer]);
-
   if (loaded.status === "error") {
     const missing = loaded.error instanceof AdminError && ["NOT_FOUND", "INVALID_INPUT"].includes(loaded.error.code);
     return missing ? (
@@ -120,11 +114,15 @@ export function CourseEditor() {
       </ErrorState>
     );
   }
-  if (!course) return <LoadingState label="Loading the course" />;
-  return <Editor course={course} onSaved={setCourse} />;
+  if (loaded.status === "loading" || id !== loaded.data.course.id) return <LoadingState label="Loading the course" />;
+  return <Editor key={id} initial={loaded.data} />;
 }
 
-function Editor({ course, onSaved }: { course: AdminCourse; onSaved: (course: AdminCourse) => void }) {
+function Editor({ initial }: { initial: AdminCourse }) {
+  const [course, setCourse] = useState(initial);
+  const [form, setForm] = useState(() => detailsOf(initial));
+  const savedDetails = detailsOf(course);
+  const detailsChanged = (Object.keys(form) as (keyof typeof form)[]).some((k) => form[k] !== savedDetails[k]);
   const [modules, setModules] = useState<DraftModule[]>(() => toDraft(course));
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -137,18 +135,21 @@ function Editor({ course, onSaved }: { course: AdminCourse; onSaved: (course: Ad
     setModules(next);
     setDirty(true);
     setNotice(null);
-    setTarget((t) => Math.min(t, Math.max(0, next.length - 1)));
+    const selected = next.findIndex((m) => m.key === modules[target]?.key);
+    setTarget(selected >= 0 ? selected : Math.max(0, Math.min(target, next.length - 1)));
   }
 
-  async function run(work: () => Promise<AdminCourse>, done: string) {
+  async function run(work: () => Promise<AdminCourse>, done: string, keepOutline = false) {
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
       const saved = await work();
-      onSaved(saved);
-      setModules(toDraft(saved));
-      setDirty(false);
+      setCourse(saved);
+      if (!keepOutline) {
+        setModules(toDraft(saved));
+        setDirty(false);
+      }
       setNotice(done);
     } catch (e) {
       setError(failureText(e));
@@ -162,7 +163,8 @@ function Editor({ course, onSaved }: { course: AdminCourse; onSaved: (course: Ad
   const publish = (on: boolean) =>
     run(
       () => adminCall<AdminCourse>("course-publish", { courseId: course.course.id, published: on }),
-      on ? "Published: learners can find it now." : "Back to draft: learners no longer see it.",
+      on ? "Published. Learners can find it now." : "Back to draft. Learners no longer see it.",
+      dirty,
     );
 
   function add(lesson: Omit<DraftLesson, "key">) {
@@ -182,7 +184,7 @@ function Editor({ course, onSaved }: { course: AdminCourse; onSaved: (course: Ad
             {course.course.title} <Status status={course.course.status} />
           </h1>
           <p className={styles.meta}>
-            /courses/{course.course.slug} · {lessonCount} {lessonCount === 1 ? "lesson" : "lessons"}
+            {courseHref(course.course.slug)} · {lessonCount} {lessonCount === 1 ? "lesson" : "lessons"}
           </p>
         </div>
         <div className={styles.actions}>
@@ -194,8 +196,8 @@ function Editor({ course, onSaved }: { course: AdminCourse; onSaved: (course: Ad
             <Button
               variant="ink"
               onClick={() => publish(true)}
-              disabled={busy || dirty || lessonCount === 0}
-              title={dirty ? "Save the outline first" : undefined}
+              disabled={busy || dirty || detailsChanged || lessonCount === 0}
+              title={dirty || detailsChanged ? "Save your changes before publishing" : undefined}
             >
               Publish
             </Button>
@@ -213,7 +215,10 @@ function Editor({ course, onSaved }: { course: AdminCourse; onSaved: (course: Ad
         </p>
       )}
 
-      <div className={styles.grid2}>
+      {!published && (dirty || detailsChanged) && (
+        <p className={styles.meta} style={{ marginBottom: 16 }}>Save your changes before publishing.</p>
+      )}
+      <fieldset className={styles.grid2} disabled={busy}>
         <section aria-labelledby="outline" className={styles.card}>
           <div className={styles.cardHead}>
             <h2 id="outline" className="t-h3">
@@ -235,7 +240,7 @@ function Editor({ course, onSaved }: { course: AdminCourse; onSaved: (course: Ad
           </div>
           {dirty && <p className={styles.meta}>Unsaved changes.</p>}
           <div style={{ marginTop: 16 }}>
-            {modules.length === 0 && <p className="c-2">No lessons yet. Find sections or videos on the right to add them.</p>}
+            {modules.length === 0 && <p className="c-2">No lessons yet. Choose a section or video under Add lessons.</p>}
             {modules.map((module, m) => (
               <ModuleEditor
                 key={module.key}
@@ -268,10 +273,22 @@ function Editor({ course, onSaved }: { course: AdminCourse; onSaved: (course: Ad
         <div className={styles.sticky}>
           <Library inCourse={inCourse} onAdd={add} target={modules[Math.min(target, modules.length - 1)]?.title} />
         </div>
-      </div>
+      </fieldset>
 
-      <Details course={course} onSaved={onSaved} />
-      {!published && <DeleteDraft courseId={course.course.id} />}
+      <fieldset className={styles.controls} disabled={busy}>
+        <Details
+          course={course}
+          form={form}
+          changed={detailsChanged}
+          onChange={setForm}
+          onBusy={setBusy}
+          onSaved={(saved) => {
+            setCourse(saved);
+            setForm(detailsOf(saved));
+          }}
+        />
+        {!published && <DeleteDraft courseId={course.course.id} onBusy={setBusy} />}
+      </fieldset>
     </>
   );
 }
@@ -293,7 +310,7 @@ function ModuleEditor({ module, index, count, targeted, onTarget, onChange, onMo
   const setLessons = (lessons: DraftLesson[]) => onChange({ ...module, lessons });
   return (
     <section className={styles.module} aria-label={`Module ${index + 1}: ${module.title}`}>
-      <div className={styles.inline}>
+      <div className={`${styles.inline} ${styles.moduleHead}`}>
         <label className="sr-only" htmlFor={`module-${module.key}`}>
           Module {index + 1} title
         </label>
@@ -418,14 +435,24 @@ function Library({
   const [kind, setKind] = useState<"sections" | "videos">("sections");
   const [typed, setTyped] = useState("");
   const [query, setQuery] = useState("");
+  const [offset, setOffset] = useState(0);
+  const limit = 30;
   const results = useLoad(
-    () => adminCall<AdminLibraryOutput>("library", { kind, ...(query && { query }), limit: 30 }),
-    [kind, query],
+    () => adminCall<AdminLibraryOutput>("library", { kind, ...(query && { query }), limit, offset }),
+    [kind, query, offset],
   );
 
   function search(e: FormEvent) {
     e.preventDefault();
     setQuery(typed.trim());
+    setOffset(0);
+  }
+
+  function choose(next: typeof kind) {
+    if (kind !== next) {
+      setKind(next);
+      setOffset(0);
+    }
   }
 
   const addSection = (s: AdminLibrarySection) =>
@@ -447,10 +474,10 @@ function Library({
       </h2>
       <p className={styles.meta}>{target ? `Adding to “${target}”.` : "Adding starts a first module."}</p>
       <div className={styles.toolbar} style={{ marginTop: 12 }} role="group" aria-label="Find">
-        <FilterChip selected={kind === "sections"} onClick={() => setKind("sections")}>
+        <FilterChip selected={kind === "sections"} onClick={() => choose("sections")}>
           Sections
         </FilterChip>
-        <FilterChip selected={kind === "videos"} onClick={() => setKind("videos")}>
+        <FilterChip selected={kind === "videos"} onClick={() => choose("videos")}>
           Whole videos
         </FilterChip>
       </div>
@@ -463,6 +490,7 @@ function Library({
           type="search"
           className={styles.input}
           placeholder="Words in the title"
+          maxLength={200}
           value={typed}
           onChange={(e) => setTyped(e.target.value)}
         />
@@ -470,11 +498,18 @@ function Library({
           Find
         </Button>
       </form>
+      {results.status === "ready" && (offset > 0 || results.data.page.hasMore) && (
+        <div className={styles.inline} style={{ marginTop: 12 }}>
+          <Button size="sm" disabled={!offset} onClick={() => setOffset(offset - limit)}>Previous</Button>
+          <span className={styles.meta}>Page {offset / limit + 1}</span>
+          <Button size="sm" disabled={!results.data.page.hasMore} onClick={() => setOffset(offset + limit)}>Next</Button>
+        </div>
+      )}
       <div className={styles.rows}>
         {results.status === "loading" && <p className={`${styles.meta} ${styles.row}`}>Searching…</p>}
         {results.status === "error" && (
           <p className={styles.error} role="alert">
-            {failureText(results.error)}
+            {failureText(results.error)} <Button size="sm" onClick={results.retry}>Try again</Button>
           </p>
         )}
         {results.status === "ready" &&
@@ -533,9 +568,8 @@ function LibraryRow(props: { title: string; detail: string; available: boolean; 
   );
 }
 
-function Details({ course, onSaved }: { course: AdminCourse; onSaved: (course: AdminCourse) => void }) {
-  const c = course.course;
-  const initial = {
+function detailsOf({ course: c }: AdminCourse) {
+  return {
     title: c.title,
     slug: c.slug,
     goal: c.goal,
@@ -543,13 +577,28 @@ function Details({ course, onSaved }: { course: AdminCourse; onSaved: (course: A
     level: c.level ?? "",
     coverUrl: c.coverUrl ?? "",
   };
-  const [form, setForm] = useState(initial);
-  const [busy, setBusy] = useState(false);
+}
+
+type DetailsForm = ReturnType<typeof detailsOf>;
+
+function Details({ course, form, changed, onChange, onSaved, onBusy }: {
+  course: AdminCourse;
+  form: DetailsForm;
+  changed: boolean;
+  onChange: (form: DetailsForm) => void;
+  onSaved: (course: AdminCourse) => void;
+  onBusy: (busy: boolean) => void;
+}) {
+  const c = course.course;
+  const initial = detailsOf(course);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const field = (name: keyof typeof initial) => ({
     value: form[name],
-    onChange: (e: { target: { value: string } }) => setForm({ ...form, [name]: e.target.value }),
+    onChange: (e: { target: { value: string } }) => {
+      setNotice(null);
+      onChange({ ...form, [name]: e.target.value });
+    },
   });
 
   async function save(e: FormEvent) {
@@ -561,7 +610,7 @@ function Details({ course, onSaved }: { course: AdminCourse; onSaved: (course: A
     if (form.description !== initial.description) change.description = form.description;
     if (form.level !== initial.level) change.level = (form.level || null) as Level | null;
     if (form.coverUrl !== initial.coverUrl) change.coverUrl = form.coverUrl.trim() || null;
-    setBusy(true);
+    onBusy(true);
     setError(null);
     setNotice(null);
     try {
@@ -570,11 +619,10 @@ function Details({ course, onSaved }: { course: AdminCourse; onSaved: (course: A
     } catch (err) {
       setError(failureText(err));
     } finally {
-      setBusy(false);
+      onBusy(false);
     }
   }
 
-  const changed = (Object.keys(initial) as (keyof typeof initial)[]).some((k) => form[k] !== initial[k]);
   return (
     <form className={`${styles.card} ${styles.form}`} style={{ marginTop: 24 }} onSubmit={save} aria-labelledby="details">
       <h2 id="details" className="t-h3">
@@ -633,7 +681,7 @@ function Details({ course, onSaved }: { course: AdminCourse; onSaved: (course: A
         </p>
       )}
       <div className={styles.actions}>
-        <Button type="submit" variant="ink" disabled={busy || !changed}>
+        <Button type="submit" variant="ink" disabled={!changed}>
           Save details
         </Button>
       </div>
@@ -641,17 +689,19 @@ function Details({ course, onSaved }: { course: AdminCourse; onSaved: (course: A
   );
 }
 
-function DeleteDraft({ courseId }: { courseId: string }) {
+function DeleteDraft({ courseId, onBusy }: { courseId: string; onBusy: (busy: boolean) => void }) {
   const router = useRouter();
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   async function remove() {
+    onBusy(true);
     setError(null);
     try {
       await adminCall("course-delete", { courseId });
-      router.push("/admin/courses");
+      router.replace("/admin/courses");
     } catch (e) {
+      onBusy(false);
       setError(failureText(e));
     }
   }

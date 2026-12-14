@@ -1,11 +1,14 @@
 import type { AdminCourse, AdminTopic } from "@asklog-lms/contracts";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AdminGate } from "@/components/admin/AdminGate";
 import { slugify } from "@/components/admin/CourseList";
-import { toDraft, toOutline } from "@/components/admin/CourseEditor";
+import { CourseEditor, toDraft, toOutline } from "@/components/admin/CourseEditor";
 import { TopicReview } from "@/components/admin/TopicReview";
+import { TabBar } from "@/components/site/TabBar";
+import { VideoReview } from "@/components/admin/VideoReview";
+import type { Session, SessionUser } from "@/lib/auth";
 import { AdminError, adminCall } from "@/lib/admin";
 
 vi.mock("@/lib/admin", async (original) => ({
@@ -13,10 +16,18 @@ vi.mock("@/lib/admin", async (original) => ({
   adminCall: vi.fn(),
 }));
 
+let session: Session;
+vi.mock("@/lib/auth", async (original) => ({
+  ...(await original<typeof import("@/lib/auth")>()),
+  useSession: () => session,
+}));
+
 const call = vi.mocked(adminCall);
 
 beforeEach(() => {
   call.mockReset();
+  window.history.replaceState(null, "", "/admin");
+  session = { status: "signed-in", user: { id: "subham" } as SessionUser };
 });
 
 const topic: AdminTopic = {
@@ -47,12 +58,81 @@ const topic: AdminTopic = {
 };
 
 describe("AdminGate", () => {
-  it("asks a signed-out visitor to sign in, and shows nothing of the admin", async () => {
+  it("removes the page on sign-out and keeps the full return address", async () => {
+    window.history.replaceState(null, "", "/admin/videos?filter=unconfirmed");
+    call.mockResolvedValue({ id: "subham", role: "admin" });
+    const view = render(<AdminGate>secret admin</AdminGate>);
+    await screen.findByText("secret admin");
+    session = { status: "signed-out" };
+    view.rerender(<AdminGate>secret admin</AdminGate>);
+    expect(screen.queryByText("secret admin")).toBeNull();
+    expect(screen.getByRole("link", { name: "Sign in" }).getAttribute("href")).toBe(
+      "/sign-in?next=%2Fadmin%2Fvideos%3Ffilter%3Dunconfirmed",
+    );
+    expect(call).toHaveBeenCalledOnce();
+  });
+
+  it("never reuses the previous account's authorization", async () => {
+    call.mockResolvedValue({ id: "subham", role: "admin" });
+    const view = render(<AdminGate>secret admin</AdminGate>);
+    await screen.findByText("secret admin");
+    session = { status: "signed-in", user: { id: "another" } as SessionUser };
+    view.rerender(<AdminGate>secret admin</AdminGate>);
+    expect(screen.queryByText("secret admin")).toBeNull();
+    await screen.findByText("This area is for the streamer only");
+    expect(call).toHaveBeenCalledTimes(2);
+  });
+
+  it("waits for sign-in and retries failures without mounting the page", async () => {
+    session = { status: "loading" };
+    const view = render(<AdminGate>secret admin</AdminGate>);
+    expect(screen.getByRole("status").textContent).toContain("Checking your account");
+    const retry = vi.fn();
+    session = { status: "unknown", retry };
+    view.rerender(<AdminGate>secret admin</AdminGate>);
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(retry).toHaveBeenCalledOnce();
+    expect(call).not.toHaveBeenCalled();
+    expect(screen.queryByText("secret admin")).toBeNull();
+  });
+
+  it("asks for sign-in when the session expires before the admin check", async () => {
     call.mockRejectedValue(new AdminError("UNAUTHENTICATED", "Sign in to do this."));
     render(<AdminGate>secret admin</AdminGate>);
     expect(await screen.findByRole("heading", { name: "Sign in to open the admin" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Sign in" }).getAttribute("href")).toMatch(/^\/sign-in\?next=/);
     expect(screen.queryByText("secret admin")).toBeNull();
+  });
+
+  it("rechecks access and clears the page when a later call is refused", async () => {
+    const actual = await vi.importActual<typeof import("@/lib/admin")>("@/lib/admin");
+    call.mockResolvedValueOnce({ id: "subham", role: "admin" })
+      .mockRejectedValueOnce(new AdminError("FORBIDDEN", "Only an admin can do this."));
+    render(<AdminGate>secret admin</AdminGate>);
+    await screen.findByText("secret admin");
+    const response = Response.json({ status: "error", errorCode: "FORBIDDEN", errorMessage: "Access denied" });
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(response);
+    try {
+      await act(async () => {
+        await expect(actual.adminCall("topics")).rejects.toMatchObject({ code: "FORBIDDEN" });
+      });
+      expect(fetch).toHaveBeenCalledWith(expect.stringMatching(/\/admin\/topics$/), expect.objectContaining({ credentials: "include" }));
+      await screen.findByText("This area is for the streamer only");
+      expect(screen.queryByText("secret admin")).toBeNull();
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+
+  it("keeps the learner tabs off admin pages only", () => {
+    const view = render(<TabBar />);
+    expect(screen.queryByRole("navigation")).toBeNull();
+    window.history.replaceState(null, "", "/admin/courses");
+    view.rerender(<TabBar />);
+    expect(screen.queryByRole("navigation")).toBeNull();
+    window.history.replaceState(null, "", "/courses");
+    view.rerender(<TabBar />);
+    expect(screen.getByRole("navigation", { name: "Main" })).toBeTruthy();
   });
 
   it("refuses a signed-in learner", async () => {
@@ -88,6 +168,21 @@ describe("TopicReview", () => {
     expect(call).toHaveBeenCalledWith("topic-update", { topicId: topic.id, status: "approved" });
   });
 
+  it("keeps the active filter and pages past only the still-proposed topics", async () => {
+    call.mockResolvedValueOnce({ topics: [topic], page: { hasMore: true } })
+      .mockResolvedValueOnce({ ...topic, status: "approved" })
+      .mockResolvedValueOnce({ topics: [{ ...topic, id: "next", name: "Pool size" }], page: { hasMore: false } });
+    render(<TopicReview />);
+    const card = await screen.findByRole("article", { name: topic.name });
+    await userEvent.click(screen.getByRole("button", { name: "To review" }));
+    await userEvent.click(within(card).getByRole("button", { name: "Approve" }));
+    await within(card).findByText("Approved");
+    await userEvent.click(screen.getByRole("button", { name: "Show more topics" }));
+    await screen.findByRole("article", { name: "Pool size" });
+    expect(call).toHaveBeenLastCalledWith("topics", { status: "proposed", offset: 0, limit: 50 });
+    expect(screen.getAllByRole("article")).toHaveLength(2);
+  });
+
   it("shows the api's refusal on the topic", async () => {
     call.mockImplementation(async (fn: string) => {
       if (fn === "topics") return { topics: [topic], page: { limit: 50, offset: 0, hasMore: false } };
@@ -97,6 +192,29 @@ describe("TopicReview", () => {
     const card = await screen.findByRole("article", { name: "PgBouncer" });
     await userEvent.click(within(card).getByRole("button", { name: "Reject" }));
     expect((await within(card).findByRole("alert")).textContent).toBe("Another topic that is not rejected already has this name.");
+  });
+});
+
+describe("VideoReview", () => {
+  it("resolves the exact flag reviewed, then gets the next flag without skipping or counting twice", async () => {
+    const flaggedAt = "2026-12-01T00:00:00.000Z";
+    const video = {
+      id: "video", title: "Stream", courses: [], flaggedAt, flagResolvedAt: null, durationSeconds: null,
+      availability: "unavailable", playbackConfirmedAt: null,
+    };
+    call.mockResolvedValueOnce({ videos: [video], page: { hasMore: true }, flaggedCount: 2 })
+      .mockResolvedValueOnce({ ...video, flagResolvedAt: "2026-12-02T00:00:00.000Z", resolution: "Replaced" })
+      .mockResolvedValueOnce({ videos: [{ ...video, id: "next", title: "Next stream" }], page: { hasMore: false }, flaggedCount: 1 });
+    render(<VideoReview />);
+    await userEvent.click(await screen.findByRole("button", { name: /Flagged\s*2/ }));
+    await userEvent.type(screen.getByLabelText("How it was resolved"), "Replaced");
+    await userEvent.click(screen.getByRole("button", { name: "Resolve" }));
+    await screen.findByText("Resolved: Replaced");
+    expect(call).toHaveBeenCalledWith("video-resolve", { videoId: "video", flaggedAt, resolution: "Replaced" });
+    await userEvent.click(screen.getByRole("button", { name: "Show more videos" }));
+    await screen.findByText("Next stream");
+    expect(call).toHaveBeenLastCalledWith("videos", { filter: "flagged", offset: 0, limit: 50 });
+    expect(screen.getByRole("button", { name: /Flagged\s*1/ })).toBeTruthy();
   });
 });
 
@@ -171,6 +289,37 @@ describe("the course outline", () => {
         },
       ],
     });
+  });
+
+  it("keeps unsaved outline edits when returning to draft", async () => {
+    window.history.replaceState(null, "", `/admin/course?id=${course.course.id}`);
+    call.mockImplementation(async (fn) => {
+      if (fn === "course") return { ...course, course: { ...course.course, status: "published" } };
+      if (fn === "library") return { sections: [], videos: [], page: { hasMore: false } };
+      if (fn === "course-publish") return course;
+      throw new Error(`unexpected ${fn}`);
+    });
+    render(<CourseEditor />);
+    await userEvent.click(await screen.findByRole("button", { name: "Add module" }));
+    await userEvent.click(screen.getByRole("button", { name: "Back to draft" }));
+    const publish = await screen.findByRole("button", { name: "Publish" });
+    expect(screen.getByDisplayValue("Module 2")).toBeTruthy();
+    expect(publish.hasAttribute("disabled")).toBe(true);
+  });
+
+  it("can reach older library items and starts each search at the first page", async () => {
+    window.history.replaceState(null, "", `/admin/course?id=${course.course.id}`);
+    call.mockResolvedValueOnce(course)
+      .mockResolvedValueOnce({ sections: [], videos: [], page: { hasMore: true } })
+      .mockResolvedValueOnce({ sections: [], videos: [], page: { hasMore: false } })
+      .mockResolvedValueOnce({ sections: [], videos: [], page: { hasMore: false } });
+    render(<CourseEditor />);
+    await userEvent.click(await screen.findByRole("button", { name: "Next" }));
+    await screen.findByText("Page 2");
+    expect(call).toHaveBeenLastCalledWith("library", { kind: "sections", offset: 30, limit: 30 });
+    await userEvent.type(screen.getByLabelText("Words in the title"), "Pool");
+    await userEvent.click(screen.getByRole("button", { name: "Find" }));
+    expect(call).toHaveBeenLastCalledWith("library", { kind: "sections", query: "Pool", offset: 0, limit: 30 });
   });
 
   it("makes an address from a title", () => {
