@@ -201,7 +201,8 @@ disk (k3s `local-path`).
 - **Rotating a password:** the Secrets are read on first start only, so a
   new password goes into Postgres and the Secret together (`SETUP.md`,
   "Rotating a database password"), then the api restarts to pick it up.
-- **Network:** a `NetworkPolicy` lets only the api's pods connect. k3s
+- **Network:** a `NetworkPolicy` lets only the api's pods and the nightly
+  ingest's connect. k3s
   applies it a few seconds after a pod starts, so the api must retry its
   first connection rather than exit.
 - **Resources:** requests 100m CPU / 256 Mi, limit 1 Gi memory.
@@ -210,6 +211,34 @@ disk (k3s `local-path`).
 
 The volume outlives the pod and Argo CD syncs: deleting the StatefulSet keeps
 the data. Deleting the PVC (or the namespace) deletes it.
+
+## YouTube ingest
+
+`ingest/cronjob.yaml` runs the api image as `node dist/scripts/ingest.js
+reconcile --nightly` at 21:30 UTC (03:00 IST): it brings the channel's videos
+and their chapter sections up to date and flags videos that can no longer
+play (`apps/api/src/ingest`). Each run is a row in `ingest_runs`, with its
+counts or its error; a second run while one is running is refused.
+
+- The public RSS feed supplies the newest 15 videos. Each video must
+  appear on its channel's public Live or Videos tab and pass oEmbed.
+  Reconciliation checks older videos and course videos too. A failed or
+  empty listing stops the run before catalog changes. No YouTube API key
+  is needed.
+- **Login:** the api's own, `asklog` (rows only). Its pods carry their own
+  label, `app: asklog-lms-ingest`, so the api's Service never routes to them.
+- **When it stops succeeding:** `ingest/check-cronjob.yaml` runs at 23:30 UTC
+  and emails `ADMIN_EMAILS` through Resend when no reconcile has succeeded
+  for 25 hours. It looks for the missing success, so it also covers a job
+  that never started or died before its `ingest_runs` row. The admin's
+  overview shows the same warning. Neither can report the whole cluster
+  being down.
+- **Test the alert:** `kubectl -n asklog-lms create job --from=cronjob/asklog-lms-ingest-check check-now`,
+  then `kubectl -n asklog-lms logs job/check-now`: `check ok`, or the problem
+  and an email. Before the first nightly run it reports that the ingest has
+  never succeeded, which tests the email too.
+- **Run it now:** `kubectl -n asklog-lms create job --from=cronjob/asklog-lms-ingest ingest-now`,
+  then `kubectl -n asklog-lms logs job/ingest-now`.
 
 ## Routing and TLS
 

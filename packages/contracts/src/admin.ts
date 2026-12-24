@@ -35,6 +35,19 @@ export const adminSectionAvailabilityInput = z.strictObject({
 export const adminSectionAvailabilityOutput = z.object({ available: z.array(id) });
 export type AdminSectionAvailabilityOutput = z.infer<typeof adminSectionAvailabilityOutput>;
 
+// admin/ingest ----------------------------------------------------------------
+
+/** `admin/ingest`: whether the nightly reconcile with YouTube still succeeds. */
+export const adminIngestInput = z.object({});
+export const adminIngestOutput = z.object({
+  lastSuccessAt: isoTime.nullable(),
+  /** No success for more than a day: withdrawn streams may still be visible. */
+  overdue: z.boolean(),
+  /** Why the last run failed; null when it did not. */
+  lastError: z.string().nullable(),
+});
+export type AdminIngestOutput = z.infer<typeof adminIngestOutput>;
+
 // admin/topics ----------------------------------------------------------------
 
 const topicCursor = z.object({ proposedAt: isoTime.nullable(), createdAt: isoTime, id });
