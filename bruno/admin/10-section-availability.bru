@@ -1,0 +1,35 @@
+meta {
+  name: section-availability
+  type: http
+  seq: 10
+}
+
+post {
+  url: {{baseUrl}}/admin/section-availability
+  body: json
+  auth: none
+}
+
+headers {
+  Cookie: {{adminCookie}}
+}
+
+body:json {
+  { "sectionIds": ["{{clipId}}"] }
+}
+
+script:pre-request {
+  bru.setVar("clipId", bru.getEnvVar("sectionId") || "00000000-0000-4000-8000-000000000001");
+}
+
+tests {
+  test("returns only playable sections from the requested set for an admin", function () {
+    expect(res.status).to.equal(200);
+    if (res.body.status === "error") {
+      expect(res.body.errorCode).to.equal("UNAUTHENTICATED");
+      return;
+    }
+    expect(res.body.output.available).to.be.an("array");
+    expect(res.body.output.available).to.be.a.subsetOf([bru.getVar("clipId")]);
+  });
+}

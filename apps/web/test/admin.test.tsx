@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AdminGate } from "@/components/admin/AdminGate";
 import { slugify } from "@/components/admin/CourseList";
 import { CourseEditor, toDraft, toOutline } from "@/components/admin/CourseEditor";
+import { Overview } from "@/components/admin/Overview";
 import { TopicReview } from "@/components/admin/TopicReview";
 import { TabBar } from "@/components/site/TabBar";
 import { VideoReview } from "@/components/admin/VideoReview";
@@ -63,6 +64,19 @@ const topic: AdminTopic = {
     },
   ],
 };
+
+it("labels the Overview draft count for the video courses tab it opens", async () => {
+  call.mockImplementation(async (fn) => {
+    if (fn === "topics") return { topics: [], page: { hasMore: false } };
+    if (fn === "videos") return { videos: [], page: { hasMore: false }, flaggedCount: 0 };
+    if (fn === "courses") return { courses: [{ status: "published", unavailableCount: 0 }] };
+    throw new Error(`Unexpected request: ${fn}`);
+  });
+  render(<Overview />);
+  const drafts = await screen.findByRole("link", { name: /Video course drafts/ });
+  expect(within(drafts).getByText("0")).toBeTruthy();
+  expect(drafts.getAttribute("href")).toBe("/admin/courses");
+});
 
 describe("AdminGate", () => {
   it("removes the page on sign-out and keeps the full return address", async () => {
@@ -255,19 +269,20 @@ describe("TopicReview", () => {
 });
 
 describe("VideoReview", () => {
-  it("links a video's courses to their editor, but names a guided course without a link", async () => {
-    const used = { status: "draft", slug: "c" };
+  it("links a video's courses to the video editor by ID and the guided editor by slug", async () => {
     call.mockResolvedValueOnce({
       videos: [{
         id: "video", title: "Stream", flaggedAt: null, durationSeconds: null, availability: "available", playbackConfirmedAt: null,
-        courses: [{ ...used, id: "regular", title: "Regular" }, { ...used, id: "guided", title: "Guided", guided: true }],
+        courses: [
+          { id: "regular", title: "Regular", status: "draft", slug: "video-course" },
+          { id: "guided", title: "Guided", status: "draft", slug: "guided-course", guided: true },
+        ],
       }],
       page: { hasMore: false }, flaggedCount: 0,
     });
     render(<VideoReview />);
     expect((await screen.findByRole("link", { name: "Regular" })).getAttribute("href")).toBe("/admin/course?id=regular");
-    expect(screen.getByText(/Guided/)).toBeTruthy();
-    expect(screen.queryByRole("link", { name: "Guided" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Guided" }).getAttribute("href")).toBe("/admin/courses?type=guided&slug=guided-course");
   });
 
   it("resolves the exact flag reviewed, then gets the next flag without skipping or counting twice", async () => {
