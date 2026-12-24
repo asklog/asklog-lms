@@ -70,6 +70,7 @@ it("labels the Overview draft count for the video courses tab it opens", async (
     if (fn === "topics") return { topics: [], page: { hasMore: false } };
     if (fn === "videos") return { videos: [], page: { hasMore: false }, flaggedCount: 0 };
     if (fn === "courses") return { courses: [{ status: "published", unavailableCount: 0 }] };
+    if (fn === "ingest") return { lastSuccessAt: null, overdue: false, lastError: null };
     throw new Error(`Unexpected request: ${fn}`);
   });
   render(<Overview />);
