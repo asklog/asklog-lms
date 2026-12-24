@@ -35,7 +35,7 @@
  *   when a load gives the section another one, only rejections are kept.
  */
 import { TOPIC_SLUG, type StreamContent, type StreamSection, type TopicCatalog } from "@asklog-lms/contracts";
-import { and, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, notInArray, or, sql } from "drizzle-orm";
 import { guidedVideoUses, noGuidedReference } from "../catalog/guided.js";
 import type { Db } from "../db/client.js";
 import { channels, lessons, progress, sections, sectionTopics, topics, videos } from "../db/schema.js";
@@ -443,20 +443,21 @@ async function topicTags(tx: Tx, sectionId: string, topicIds: string[], counts: 
         .where(and(eq(sectionTopics.sectionId, sectionId), eq(sectionTopics.topicId, topicId), eq(sectionTopics.status, "proposed")));
     }
   }
-  const wanted = new Set(topicIds);
-  const stale = stored.filter((tag) => untouched(tag) && !wanted.has(tag.topicId));
-  if (stale.length > 0) {
-    await tx.delete(sectionTopics).where(
+  // `untouched` in the statement itself: a review can commit while this waits
+  // for the row, and must win.
+  const removed = await tx
+    .delete(sectionTopics)
+    .where(
       and(
         eq(sectionTopics.sectionId, sectionId),
-        inArray(
-          sectionTopics.topicId,
-          stale.map((tag) => tag.topicId),
-        ),
+        topicIds.length > 0 ? notInArray(sectionTopics.topicId, topicIds) : undefined,
+        eq(sectionTopics.proposedBy, LOADER),
+        eq(sectionTopics.status, "approved"),
+        eq(sectionTopics.proposedAt, sectionTopics.updatedAt),
       ),
-    );
-    counts.topicTagsRemoved += stale.length;
-  }
+    )
+    .returning({ topicId: sectionTopics.topicId });
+  counts.topicTagsRemoved += removed.length;
 }
 
 /** Written by the loader and changed by nobody since (see the file's comment). */

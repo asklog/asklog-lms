@@ -108,21 +108,23 @@ function suggest(slug: string): ProposalFile {
   };
 }
 
-function loadReviewed(slug: string | null, entry?: { name: string; description: string }, database: Db = db(), title = slug ? "Installing k3s" : "Postgres VACUUM") {
-  return loadStreamContent(database, {
+async function loadReviewed(slug: string | null, entry?: { name: string; description: string }, database: Db = db(), title = slug ? "Installing k3s" : "Postgres VACUUM") {
+  const counts = emptyCounts();
+  await loadStreamContent(database, {
     video: {
       externalId: "vid00000001", title: "Stream vid00000001", kind: "live", publishedAt: "2026-12-01T18:00:00Z",
       durationSeconds: 3600, description: "", thumbnailUrl: null,
     },
     sections: [{
-      startSeconds: 0, endSeconds: slug ? 600 : 240, title,
+      startSeconds: 0, endSeconds: title === "Installing k3s" ? 600 : 240, title,
       summary: null, transcript: null, topics: slug ? [slug] : [],
     }],
-  }, emptyCounts(), {
+  }, counts, {
     channel: { externalId: "UCchannel", title: "Asklog", handle: null },
     check: "public",
     catalog: entry && slug ? { topics: { [slug]: entry } } : undefined,
   });
+  return counts;
 }
 
 async function waitForBlockedWriter(tx: Db) {
@@ -374,6 +376,25 @@ describe("a section that becomes another subject", () => {
     await loadReviewed(null, undefined, db(), "Installing k3s");
     expect(await db().select().from(sectionTopics)).toEqual([]);
     expect(await queued()).toMatchObject({ sectionId: ids.k3s });
+  });
+
+  it.each(["rejected", "approved"] as const)("keeps a tag %s by a review the loader's removal waited for", async (status) => {
+    // Only the topic is removed: an unchanged section is never locked, so the load waits at the tag.
+    const topic = await tagged();
+    await loadReviewed("k3s");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const { loading } = await db().transaction(async (tx) => {
+      await updateTopicSection(tx, topic.id, ids.k3s, status);
+      const loading = loadReviewed(null, undefined, db(), "Installing k3s");
+      await waitForBlockedWriter(tx);
+      return { loading };
+    });
+    expect((await loading).topicTagsRemoved).toBe(0);
+    expect(await db().select().from(sectionTopics)).toMatchObject([{ status }]);
+    // A rejected section is not asked about again, nor published by a later file.
+    expect(await queued()).toMatchObject({ sectionId: ids.argo });
+    await loadReviewed("k3s");
+    expect((await getTopic({ slug: "k3s", ...page })).stats.sections).toBe(status === "approved" ? 1 : 0);
   });
 
   it("keeps a tag the loader approved and a reviewer then confirmed, while the title stands", async () => {
