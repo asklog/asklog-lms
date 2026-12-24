@@ -120,7 +120,8 @@ async function launch(context: IngestContext, request: IngestRequest) {
       // A last write that ran past the deadline still fails the run.
       signal.throwIfAborted();
     } catch (caught) {
-      const error = signal.aborted ? new Error(`Run stopped at its ${deadlineMs / 1000} s deadline`, { cause: caught }) : caught;
+      // No cause: the recorded message is the root cause's, and this is it.
+      const error = signal.aborted ? new Error(`Run stopped at its ${deadlineMs / 1000} s deadline`) : caught;
       await context.store.finishRun(runId, { counts, error: errorMessage(error) });
       throw error;
     }
