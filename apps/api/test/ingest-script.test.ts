@@ -8,7 +8,7 @@ import { errorMessage } from "../src/ingest/ingest.js";
 import { main } from "../src/scripts/ingest.js";
 
 describe("ingest script", () => {
-  it.each([[[]], [["backfill"]], [["sync", "reconcile"]], [["reconcile", "--nightly", "--by", "subham"]]])(
+  it.each([[[]], [["backfill"]], [["sync", "reconcile"]], [["reconcile", "--nightly", "--by", "subham"]], [["sync", "--by"]], [["sync", "--bad"]], [["check", "--nightly"]]])(
     "exits 64 with usage for %j",
     async (argv) => {
       const error = vi.spyOn(console, "error").mockImplementation(() => {});

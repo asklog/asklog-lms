@@ -13,6 +13,8 @@ import {
   adminCoursesOutput,
   adminCourseUpdateInput,
   adminCourseUpdateOutput,
+  adminIngestInput,
+  adminIngestOutput,
   adminLibraryInput,
   adminLibraryOutput,
   adminSessionInput,
@@ -34,6 +36,7 @@ import {
 } from "@asklog-lms/contracts";
 import type { AnyApiFunction } from "../../core/types.js";
 import { db } from "../../db/client.js";
+import { ingestHealth } from "../../ingest/health.js";
 import { createCourse, deleteCourse, getCourse, library, listCourses, publishCourse, saveOutline, updateCourse } from "./courses.js";
 import { getTopic, listTopics, updateTopic, updateTopicSection } from "./topics.js";
 import { listVideos, resolveFlag, updateVideo } from "./videos.js";
@@ -51,6 +54,13 @@ export const functions: AnyApiFunction[] = [
     inputSchema: adminSessionInput,
     outputSchema: adminSessionOutput,
     run: async (_input, { caller }) => ({ id: caller.id, role: caller.role }),
+  },
+  {
+    name: "ingest",
+    auth: "admin",
+    inputSchema: adminIngestInput,
+    outputSchema: adminIngestOutput,
+    run: async () => ingestHealth(db()),
   },
   {
     name: "topics",

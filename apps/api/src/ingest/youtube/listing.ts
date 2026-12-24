@@ -172,9 +172,18 @@ function items(list: unknown[], where: string): Items {
   return found;
 }
 
-function isMembersOnly(lockup: unknown): boolean {
-  const text = JSON.stringify(lockup);
-  return text.includes("MEMBERS_ONLY") || /"Members only"/i.test(text);
+/**
+ * Whether an item carries YouTube's members-only badge. Only badges count,
+ * wherever they sit in the item: a title may say "Members only" too.
+ */
+function isMembersOnly(item: unknown): boolean {
+  if (typeof item !== "object" || item === null) return false;
+  return Object.entries(item).some(([key, value]) => (/badge/i.test(key) && marksMembers(value)) || isMembersOnly(value));
+}
+
+function marksMembers(badge: unknown): boolean {
+  if (typeof badge !== "object" || badge === null) return false;
+  return Object.values(badge).some((field) => typeof field === "string" && (field.includes("MEMBERS_ONLY") || /^members only$/i.test(field)));
 }
 
 // The parts of ytInitialData that are read above.

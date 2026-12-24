@@ -6,15 +6,16 @@
  * withdrawn and, when a course uses it, flagged; and only one run runs at a
  * time.
  */
+import type { GuidedDraft } from "@asklog-lms/contracts";
 import { and, eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getSection, search } from "../src/catalog/read.js";
 import { db } from "../src/db/client.js";
-import { channels, courseModules, courses, ingestRuns, lessons, progress, sections, sectionTopics, topics, users, videos } from "../src/db/schema.js";
+import { channels, courseModules, courses, guidedCourses, guidedEnrollments, guidedVersions, ingestRuns, lessons, progress, sections, sectionTopics, topics, users, videos } from "../src/db/schema.js";
 import { updateTopicSection } from "../src/functions/admin/topics.js";
 import { updateVideo } from "../src/functions/admin/videos.js";
 import { runIngest, type IngestContext } from "../src/ingest/ingest.js";
-import { IngestRunActiveError, ingestStore } from "../src/ingest/store.js";
+import { IngestRunActiveError, IngestRunReplacedError, ingestStore } from "../src/ingest/store.js";
 import type { EmbedStatus, FeedVideo, YouTubeFeed } from "../src/ingest/youtube/feed.js";
 import { channelListing } from "../src/ingest/youtube/listing.js";
 import { useTestDatabase } from "./helpers/database.js";
@@ -80,10 +81,33 @@ async function courseUsing(externalId: string) {
   await db().insert(lessons).values({ moduleId: module!.id, position: 1, kind: "video", videoId: v.id });
 }
 
+/** A published guided course whose first version plays `sectionId`; `then` publishes a version without it. */
+async function guidedCourseUsing(sectionId: string, then?: "dropped" | "dropped but enrolled") {
+  const outline = (steps: object[]) => ({ title: "Guided", modules: [{ steps }] }) as unknown as GuidedDraft;
+  const versions = [outline([{ sectionId }]), ...(then ? [outline([])] : [])];
+  const [course] = await db()
+    .insert(guidedCourses)
+    .values({ slug: "guided", draft: versions.at(-1)!, revision: versions.length, publishedVersion: versions.length })
+    .returning();
+  await db().insert(guidedVersions).values(versions.map((o, i) => ({ courseId: course!.id, version: i + 1, outline: o })));
+  if (then === "dropped but enrolled") {
+    await db().insert(users).values({ id: "learner", name: "Learner", email: "learner@example.test" });
+    await db().insert(guidedEnrollments).values({ userId: "learner", courseId: course!.id, version: 1 });
+  }
+}
+
+/** Resolves once another session waits on a lock `tx` holds. */
+async function blocked(tx: Pick<ReturnType<typeof db>, "execute">) {
+  await vi.waitFor(async () => {
+    const waiting = await tx.execute(sql`select 1 from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))`);
+    expect(waiting.length).toBeGreaterThan(0);
+  }, { timeout: 5000 });
+}
+
 beforeEach(async () => {
   clock = new Date("2026-12-07T03:00:00Z");
   // The api's login may change rows but not truncate.
-  for (const table of [ingestRuns, lessons, courseModules, courses, progress, users, sections, topics, videos, channels]) await db().delete(table);
+  for (const table of [guidedEnrollments, guidedVersions, guidedCourses, ingestRuns, lessons, courseModules, courses, progress, users, sections, topics, videos, channels]) await db().delete(table);
 });
 
 describe("an RSS run", () => {
@@ -490,6 +514,131 @@ describe("a video that goes away", () => {
     const { counts } = await run(listed, "reconcile");
     expect(await video("vid00000009")).toMatchObject({ availability: "available", playbackConfirmedAt: null, flaggedAt: clock });
     expect(counts).toMatchObject({ checked: 1, available: 1 });
+  });
+});
+
+describe("a guided course's clip", () => {
+  async function confirmedClip(channelExternalId: string) {
+    await run({ feed: feed([]) });
+    await db().insert(channels).values({ externalId: channelExternalId, title: "Channel" }).onConflictDoNothing();
+    const [channel] = await db().select().from(channels).where(eq(channels.externalId, channelExternalId));
+    const [stored] = await db().insert(videos).values({
+      channelId: channel!.id, externalId: "vid00000009", title: "A talk", publishedAt: clock, durationSeconds: 600,
+      privacyStatus: "public", embeddable: true, availability: "available", playbackConfirmedAt: clock, playbackConfirmedBy: "subham",
+    }).returning();
+    const [section] = await db().insert(sections).values({
+      videoId: stored!.id, startSeconds: 0, endSeconds: 60, title: "Clip", source: "manual", status: "approved", transcriptText: "words",
+    }).returning();
+    return section!.id;
+  }
+  const removed = { feed: feed([], { vid00000009: "removed" }) };
+
+  it.each([undefined, "dropped but enrolled"] as const)("from another channel is withdrawn and flagged (%s)", async (then) => {
+    await guidedCourseUsing(await confirmedClip("UCsomeoneelse"), then);
+    const { counts } = await run(removed, "reconcile");
+    expect(counts).toMatchObject({ checked: 1, unavailable: 1 });
+    expect(await video("vid00000009")).toMatchObject({ unavailableReason: "removed", playbackConfirmedAt: null, flaggedAt: clock });
+    expect(await db().select({ text: sections.transcriptText }).from(sections)).toEqual([{ text: null }]);
+  });
+
+  it("is withdrawn when its whole channel is gone, without failing the run", async () => {
+    await guidedCourseUsing(await confirmedClip("UCsomeoneelse"));
+    const listPublic = async (channel: string) => {
+      if (channel !== CHANNEL) throw new Error("YouTube channel page streams: 404");
+      return new Set(["other"]);
+    };
+    await run({ ...removed, listPublic }, "reconcile");
+    expect(await video("vid00000009")).toMatchObject({ unavailableReason: "removed", flaggedAt: clock });
+    // One that still embeds needs the listing: without it nothing is known.
+    await db().update(videos).set({ availability: "available", unavailableReason: null, unavailableSince: null });
+    await expect(run({ feed: feed([]), listPublic }, "reconcile")).rejects.toThrow("404");
+    expect((await video("vid00000009"))!.availability).toBe("available");
+  });
+
+  it("from another channel is left alone once no current or enrolled version plays it", async () => {
+    await guidedCourseUsing(await confirmedClip("UCsomeoneelse"), "dropped");
+    expect((await run(removed, "reconcile")).counts.checked).toBe(0);
+  });
+
+  it.each([
+    { then: undefined, flagged: true },
+    { then: "dropped but enrolled", flagged: true },
+    { then: "dropped", flagged: false },
+  ] as const)("on the channel is flagged only for a version in use ($then)", async ({ then, flagged }) => {
+    await guidedCourseUsing(await confirmedClip(CHANNEL), then);
+    await run(removed, "reconcile");
+    expect(await video("vid00000009")).toMatchObject({ availability: "unavailable", flaggedAt: flagged ? clock : null });
+  });
+
+  it("keeps an unresolved flag as it was", async () => {
+    await guidedCourseUsing(await confirmedClip(CHANNEL));
+    const earlier = new Date("2026-12-01T00:00:00Z");
+    await db().update(videos).set({ flaggedAt: earlier });
+    await run(removed, "reconcile");
+    expect((await video("vid00000009"))!.flaggedAt).toEqual(earlier);
+  });
+});
+
+describe("a run that is replaced", () => {
+  const id = "vid00000001";
+  const nightly = { kind: "reconcile", trigger: "nightly", triggeredBy: null } as const;
+  const age = () => db().update(ingestRuns).set({ startedAt: new Date(Date.now() - 3 * 60 * 60 * 1000) }).where(eq(ingestRuns.status, "running"));
+
+  beforeEach(async () => {
+    const source = { feed: feed([feedVideo(id)]) };
+    await run(source);
+    await giveLength(id);
+    await run(source);
+    await db().update(videos).set({ playbackConfirmedAt: clock, playbackConfirmedBy: "subham" });
+  });
+
+  it("writes nothing more", async () => {
+    const replaced = run({
+      feed: feed([], { [id]: "removed" }),
+      // Taken over while this run is still checking YouTube.
+      listPublic: async () => {
+        await age();
+        await ingestStore().startRun(nightly);
+        return new Set(["other"]);
+      },
+    }, "reconcile");
+    await expect(replaced).rejects.toBeInstanceOf(IngestRunReplacedError);
+    expect(await video(id)).toMatchObject({ availability: "available", playbackConfirmedBy: "subham" });
+    const runs = await db().select({ status: ingestRuns.status }).from(ingestRuns).orderBy(ingestRuns.startedAt);
+    expect(runs.map((r) => r.status)).toEqual(["failed", "succeeded", "succeeded", "running"]);
+  });
+
+  it("holds the takeover until its outstanding write ends", async () => {
+    let started = false;
+    const { old, takeover } = await db().transaction(async (tx) => {
+      await tx.select().from(videos).where(eq(videos.externalId, id)).for("update");
+      const old = run({
+        feed: feed([], { [id]: "removed" }),
+        listPublic: async () => {
+          await age();
+          return new Set(["other"]);
+        },
+      }, "reconcile").catch((error: unknown) => error);
+      await blocked(tx);
+      const takeover = ingestStore().startRun(nightly).then(() => (started = true));
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(started).toBe(false);
+      return { old, takeover };
+    });
+    await Promise.all([old, takeover]);
+    // The write committed before its replacement began.
+    expect((await video(id))!.availability).toBe("unavailable");
+  });
+
+  it("fails instead of waiting on a lock for ever", async () => {
+    await db().transaction(async (tx) => {
+      await tx.select().from(videos).where(eq(videos.externalId, id)).for("update");
+      const stuck = runIngest(nightly, {
+        store: ingestStore(db, 200), channelId: CHANNEL, feed: feed([], { [id]: "removed" }), listPublic: async () => new Set(["other"]),
+      });
+      await expect(stuck).rejects.toMatchObject({ cause: { message: expect.stringContaining("lock timeout") } });
+    });
+    expect(await video(id)).toMatchObject({ availability: "available", playbackConfirmedBy: "subham" });
   });
 });
 

@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AdminGate } from "@/components/admin/AdminGate";
 import { slugify } from "@/components/admin/CourseList";
 import { CourseEditor, toDraft, toOutline } from "@/components/admin/CourseEditor";
+import { Overview } from "@/components/admin/Overview";
 import { TopicReview } from "@/components/admin/TopicReview";
 import { TabBar } from "@/components/site/TabBar";
 import { VideoReview } from "@/components/admin/VideoReview";
@@ -160,6 +161,23 @@ describe("AdminGate", () => {
     render(<AdminGate>secret admin</AdminGate>);
     expect(await screen.findByText("secret admin")).toBeTruthy();
     expect(call).toHaveBeenCalledWith("session");
+  });
+});
+
+describe("Overview", () => {
+  it.each([
+    { lastSuccessAt: "2026-12-20T21:31:00.000Z", overdue: true, lastError: "Empty public listing", says: /since 20 Dec 2026.*Empty public listing/ },
+    { lastSuccessAt: null, overdue: true, lastError: null, says: /has not succeeded yet/ },
+    { lastSuccessAt: "2026-12-24T21:31:00.000Z", overdue: false, lastError: "feed down", says: null },
+  ])("warns only while the nightly video check is overdue ($overdue, $lastError)", async ({ says, ...ingest }) => {
+    const page = { hasMore: false };
+    call.mockImplementation(async (fn: string) => (
+      { topics: { topics: [], page }, videos: { videos: [], flaggedCount: 0, page }, courses: { courses: [] }, ingest }[fn]
+    ));
+    render(<Overview />);
+    await screen.findByText("Topics to review");
+    if (says) expect(screen.getByRole("alert").textContent).toMatch(says);
+    else expect(screen.queryByRole("alert")).toBeNull();
   });
 });
 

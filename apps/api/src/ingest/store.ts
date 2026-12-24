@@ -7,10 +7,15 @@
  * content loader does) is stored as not_ready rather than available. When a
  * video stops being available it loses its playback confirmation, its
  * sections lose their transcripts (vision.md: a withdrawn video leaves nothing
- * searchable behind), and if a course uses it, it is flagged for the admin.
+ * searchable behind), and if a course uses it, guided ones included, it is
+ * flagged for the admin.
+ *
+ * Each write holds its run's row and checks that the run is still running, so
+ * a run that was replaced can never write beside its replacement.
  */
 import type { Chapter } from "@asklog-lms/contracts";
 import { and, eq, inArray, isNull, ne, notInArray, or, sql } from "drizzle-orm";
+import { guidedVideoIds, guidedVideoUses } from "../catalog/guided.js";
 import { db as sharedDb, type Db } from "../db/client.js";
 import { violatesUnique } from "../db/errors.js";
 import { channels, ingestRuns, lessons, progress, sections, sectionTopics, videos } from "../db/schema.js";
@@ -25,12 +30,39 @@ export class IngestRunActiveError extends Error {
   }
 }
 
+/** Writing for a run that another one has replaced. */
+export class IngestRunReplacedError extends Error {
+  constructor() {
+    super("This ingest run is no longer running: another one replaced it");
+    this.name = "IngestRunReplacedError";
+  }
+}
+
+/** How long a write waits for one lock before the run fails. */
+const LOCK_TIMEOUT_MS = 30_000;
+
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
-export function ingestStore(database: () => Db = sharedDb): IngestStore {
+export function ingestStore(database: () => Db = sharedDb, lockTimeoutMs = LOCK_TIMEOUT_MS): IngestStore {
+  /**
+   * One write transaction of a run. Taking a run over updates its row, so
+   * the takeover waits for a write in progress, and any later write sees it.
+   * The timeouts keep a stuck write from holding up the next run.
+   */
+  function write<T>(runId: string, work: (tx: Tx) => Promise<T>): Promise<T> {
+    return database().transaction(async (tx) => {
+      await tx.execute(sql`select set_config('lock_timeout', ${`${lockTimeoutMs}ms`}, true),
+        set_config('statement_timeout', '60s', true),
+        set_config('idle_in_transaction_session_timeout', '60s', true)`);
+      const [run] = await tx.select({ status: ingestRuns.status }).from(ingestRuns).where(eq(ingestRuns.id, runId)).for("share");
+      if (run?.status !== "running") throw new IngestRunReplacedError();
+      return work(tx);
+    });
+  }
+
   return {
-    async upsertChannel(channel) {
-      await database()
+    async upsertChannel(runId, channel) {
+      await write(runId, (tx) => tx
         .insert(channels)
         .values({ source: "youtube", externalId: channel.externalId, handle: channel.handle, title: channel.title })
         .onConflictDoUpdate({
@@ -41,7 +73,7 @@ export function ingestStore(database: () => Db = sharedDb): IngestStore {
             title: sql`excluded.title`,
             updatedAt: sql`now()`,
           },
-        });
+        }));
     },
 
     async knownVideos(channelExternalId) {
@@ -54,12 +86,13 @@ export function ingestStore(database: () => Db = sharedDb): IngestStore {
             and(eq(channels.source, "youtube"), eq(channels.externalId, channelExternalId)),
             inArray(videos.id, database().select({ id: lessons.videoId }).from(lessons)),
             inArray(videos.id, database().select({ id: sections.videoId }).from(sections).innerJoin(lessons, eq(lessons.sectionId, sections.id))),
+            inArray(videos.id, guidedVideoIds(database())),
           ),
         );
     },
 
-    async saveVideo(channelExternalId, video, at) {
-      return database().transaction(async (tx) => {
+    async saveVideo(runId, channelExternalId, video, at) {
+      return write(runId, async (tx) => {
         const [channel] = await tx
           .select({ id: channels.id })
           .from(channels)
@@ -101,8 +134,8 @@ export function ingestStore(database: () => Db = sharedDb): IngestStore {
       });
     },
 
-    async reconcileVideo(videoExternalId, status, at) {
-      return database().transaction(async (tx) => {
+    async reconcileVideo(runId, videoExternalId, status, at) {
+      return write(runId, async (tx) => {
         const stored = await storedVideo(tx, videoExternalId);
         if (!stored) throw new Error(`Video ${videoExternalId} is not stored`);
 
@@ -145,8 +178,8 @@ export function ingestStore(database: () => Db = sharedDb): IngestStore {
       });
     },
 
-    async saveChapterSections(videoExternalId) {
-      return database().transaction(async (tx) => {
+    async saveChapterSections(runId, videoExternalId) {
+      return write(runId, async (tx) => {
         const [video] = await tx
           .select({ id: videos.id, description: videos.description, durationSeconds: videos.durationSeconds })
           .from(videos)
@@ -281,13 +314,14 @@ async function storedVideo(tx: Tx, externalId: string) {
 async function withdraw(tx: Tx, videoId: string, at: Date): Promise<void> {
   await tx.update(videos).set({ playbackConfirmedAt: null, playbackConfirmedBy: null }).where(eq(videos.id, videoId));
   await tx.update(sections).set({ transcriptText: null }).where(eq(sections.videoId, videoId));
+  const guided = (await guidedVideoUses(tx, [videoId]).limit(1)).length > 0;
   await tx
     .update(videos)
     .set({ flaggedAt: at, flagResolvedAt: null, resolution: null })
     .where(
       and(
         eq(videos.id, videoId),
-        or(
+        guided ? undefined : or(
           sql`exists (select 1 from ${lessons} where ${lessons.videoId} = ${videos.id})`,
           sql`exists (select 1 from ${lessons} join ${sections} on ${sections.id} = ${lessons.sectionId} where ${sections.videoId} = ${videos.id})`,
         ),

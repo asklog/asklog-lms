@@ -27,6 +27,19 @@ export const adminSessionInput = z.object({});
 export const adminSessionOutput = z.object({ id: z.string(), role: z.enum(USER_ROLES) });
 export type AdminSessionOutput = z.infer<typeof adminSessionOutput>;
 
+// admin/ingest ----------------------------------------------------------------
+
+/** `admin/ingest`: whether the nightly reconcile with YouTube still succeeds. */
+export const adminIngestInput = z.object({});
+export const adminIngestOutput = z.object({
+  lastSuccessAt: isoTime.nullable(),
+  /** No success for more than a day: withdrawn streams may still be visible. */
+  overdue: z.boolean(),
+  /** Why the last run failed; null when it did not. */
+  lastError: z.string().nullable(),
+});
+export type AdminIngestOutput = z.infer<typeof adminIngestOutput>;
+
 // admin/topics ----------------------------------------------------------------
 
 const topicCursor = z.object({ proposedAt: isoTime.nullable(), createdAt: isoTime, id });

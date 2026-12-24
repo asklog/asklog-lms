@@ -49,6 +49,14 @@ describe("channelListing", () => {
     expect([...(await channelListing(CHANNEL, { fetch }))]).toEqual(["live0000002"]);
   });
 
+  it.each(["Members Only", "MEMBERS_ONLY"])("keeps a public video titled %s, on one tab or both", async (title) => {
+    const { fetch } = serving({
+      streams: page("streams", [lockup("live0000001", undefined, title), lockup("live0000002", undefined, title)], CHANNEL, ["videos"]),
+      videos: page("videos", [lockup("live0000001")], CHANNEL, ["streams"]),
+    });
+    expect([...(await channelListing(CHANNEL, { fetch }))].sort()).toEqual(["live0000001", "live0000002"]);
+  });
+
   it("recognizes advertised tab paths with a trailing slash or query string", async () => {
     const { fetch } = serving({
       streams: page("featured", []),

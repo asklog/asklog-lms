@@ -30,7 +30,7 @@ class MemoryStore implements IngestStore {
   sections = new Map<string, ParsedChapter[]>();
   runs: { id: string; kind: string; trigger: string; finished?: { counts: IngestCounts; error: string | null } }[] = [];
 
-  async upsertChannel(channel: { externalId: string; handle: string | null; title: string }) {
+  async upsertChannel(_run: string, channel: { externalId: string; handle: string | null; title: string }) {
     this.channels.set(channel.externalId, { handle: channel.handle, title: channel.title });
   }
   async knownVideos() {
@@ -39,7 +39,7 @@ class MemoryStore implements IngestStore {
       channelId: CHANNEL,
     }));
   }
-  async saveVideo(_channel: string, video: VideoSnapshot, at: Date) {
+  async saveVideo(_run: string, _channel: string, video: VideoSnapshot, at: Date) {
     const stored = this.videos.get(video.externalId);
     this.videos.set(video.externalId, {
       ...video,
@@ -49,11 +49,11 @@ class MemoryStore implements IngestStore {
     });
     return video.availability;
   }
-  async reconcileVideo(id: string, status: Availability) {
+  async reconcileVideo(_run: string, id: string, status: Availability) {
     this.videos.get(id)!.availability = status;
     return status.available ? "available" as const : "unavailable" as const;
   }
-  async saveChapterSections(id: string) {
+  async saveChapterSections(_run: string, id: string) {
     const video = this.videos.get(id)!;
     const chapters = parseChapters(video.description, video.durationSeconds);
     this.sections.set(id, chapters);
@@ -326,7 +326,7 @@ describe("runs", () => {
       embeddable: true,
       availability: { available: true, confirmed: false },
     };
-    await store.saveVideo(CHANNEL, stored, NOW);
+    await store.saveVideo("run-0", CHANNEL, stored, NOW);
     // A 200 that stops after the channel and title, before any entry.
     const cut = `<?xml version="1.0"?><feed xmlns:yt="http://www.youtube.com/xml/schemas/2015"><yt:channelId>${CHANNEL}</yt:channelId><title>Asklog</title>`;
     const feed = new YouTubeFeed({ fetch: (async () => new Response(cut, { status: 200 })) as typeof fetch });

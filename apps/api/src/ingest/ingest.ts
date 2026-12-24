@@ -51,10 +51,11 @@ export interface IngestCounts {
 
 /**
  * Where ingestion keeps what it finds. Implemented over Postgres; every call
- * is idempotent, so a run can be repeated or resumed after a failure.
+ * is idempotent, so a run can be repeated or resumed after a failure. Every
+ * write is for a run, and refused once that run is no longer running.
  */
 export interface IngestStore {
-  upsertChannel(channel: { externalId: string; handle: string | null; title: string }): Promise<void>;
+  upsertChannel(runId: string, channel: { externalId: string; handle: string | null; title: string }): Promise<void>;
   /** Every stored video of the channel, and every video a course references. */
   knownVideos(channelExternalId: string): Promise<{ externalId: string; channelId: string }[]>;
   /**
@@ -65,9 +66,9 @@ export interface IngestStore {
    * availability stored: not_ready for an available video whose length is
    * not known yet (the feed gives none).
    */
-  saveVideo(channelExternalId: string, video: VideoSnapshot, at: Date): Promise<Availability>;
+  saveVideo(runId: string, channelExternalId: string, video: VideoSnapshot, at: Date): Promise<Availability>;
   /** Apply a listing and embed check outside RSS, returning the availability stored under lock. */
-  reconcileVideo(videoExternalId: string, status: Availability, at: Date): Promise<"available" | "unavailable">;
+  reconcileVideo(runId: string, videoExternalId: string, status: Availability, at: Date): Promise<"available" | "unavailable">;
   /**
    * Parse the stored description with the video's current length and match
    * chapter sections by start time. An unknown length leaves the last end open.
@@ -76,7 +77,7 @@ export interface IngestStore {
    * chapter sections are written. Returns how many chapter sections it keeps
    * in line.
    */
-  saveChapterSections(videoExternalId: string): Promise<number>;
+  saveChapterSections(runId: string, videoExternalId: string): Promise<number>;
   /** Records a new run as running; refuses if another run is still running. */
   startRun(run: { kind: IngestKind; trigger: IngestTrigger; triggeredBy: string | null }): Promise<string>;
   finishRun(runId: string, outcome: { counts: IngestCounts; error: string | null }): Promise<void>;
@@ -128,7 +129,7 @@ async function launch(context: IngestContext, request: IngestRequest) {
   const signal = AbortSignal.timeout(deadlineMs);
   const done = (async () => {
     try {
-      await ingestFromFeed(context, request.kind, counts, signal);
+      await ingestFromFeed(context, runId, request.kind, counts, signal);
       // A last write that ran past the deadline still fails the run.
       signal.throwIfAborted();
     } catch (caught) {
@@ -148,34 +149,36 @@ async function launch(context: IngestContext, request: IngestRequest) {
  * an unlisted video from a public one. Read each channel's public listing
  * once, including continuations, before changing any catalog rows.
  */
-async function ingestFromFeed(context: IngestContext, kind: IngestKind, counts: IngestCounts, signal: AbortSignal): Promise<void> {
+async function ingestFromFeed(context: IngestContext, runId: string, kind: IngestKind, counts: IngestCounts, signal: AbortSignal): Promise<void> {
   const { store, channelId, feed } = context;
   const now = context.now ?? (() => new Date());
   const channel = await feed.getChannel(channelId, signal);
   const inFeed = new Set(channel.videos.map((video) => video.id));
   const known = kind === "reconcile" ? await store.knownVideos(channelId) : [];
   const missing = known.filter((video) => !inFeed.has(video.externalId));
+  const checks = [...channel.videos.map((video) => ({ externalId: video.id, channelId })), ...missing];
+  const embeds = await mapLimit(checks, EMBED_CHECKS_AT_ONCE, signal, async (video, checkSignal) =>
+    fromEmbedStatus(await feed.embedStatus(video.externalId, checkSignal)));
+
+  // Another channel is listed only while a video of it still embeds: a
+  // deleted channel has no page, and must not stop its videos' withdrawal.
   const listings = new Map<string, Set<string>>();
-  for (const id of new Set([channelId, ...missing.map((video) => video.channelId)])) {
+  for (const id of new Set([channelId, ...checks.filter((_, i) => embeds[i]!.available).map((video) => video.channelId)])) {
     signal.throwIfAborted();
     const listing = await context.listPublic(id, signal);
     // Never erase an entire channel's transcripts on an empty response.
     if (listing.size === 0) throw new Error(`Empty public listing for ${id}`);
     listings.set(id, listing);
   }
-
-  const checks = [...channel.videos.map((video) => ({ externalId: video.id, channelId })), ...missing];
-  const statuses = await mapLimit(checks, EMBED_CHECKS_AT_ONCE, signal, async (video, checkSignal): Promise<Availability> => {
-    const status = fromEmbedStatus(await feed.embedStatus(video.externalId, checkSignal));
-    if (status.available && !listings.get(video.channelId)!.has(video.externalId)) return { available: false, reason: "unlisted" };
-    return status;
-  });
+  const statuses = checks.map((video, i): Availability =>
+    embeds[i]!.available && !listings.get(video.channelId)!.has(video.externalId) ? { available: false, reason: "unlisted" } : embeds[i]!);
   signal.throwIfAborted();
-  await store.upsertChannel({ externalId: channelId, handle: null, title: channel.title });
+  await store.upsertChannel(runId, { externalId: channelId, handle: null, title: channel.title });
   for (const [i, video] of channel.videos.entries()) {
     signal.throwIfAborted();
     const status = statuses[i]!;
     const stored = await store.saveVideo(
+      runId,
       channelId,
       {
         externalId: video.id,
@@ -197,14 +200,14 @@ async function ingestFromFeed(context: IngestContext, kind: IngestKind, counts: 
     // Chapters seed sections for any video YouTube plays, before its length is known.
     if (status.available) {
       signal.throwIfAborted();
-      counts.sections += await store.saveChapterSections(video.id);
+      counts.sections += await store.saveChapterSections(runId, video.id);
     }
   }
 
   for (const [i, video] of missing.entries()) {
     signal.throwIfAborted();
     const status = statuses[channel.videos.length + i]!;
-    const stored = await store.reconcileVideo(video.externalId, status, now());
+    const stored = await store.reconcileVideo(runId, video.externalId, status, now());
     counts.checked++;
     counts[stored]++;
   }

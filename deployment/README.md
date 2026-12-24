@@ -227,6 +227,16 @@ counts or its error; a second run while one is running is refused.
   is needed.
 - **Login:** the api's own, `asklog` (rows only). Its pods carry their own
   label, `app: asklog-lms-ingest`, so the api's Service never routes to them.
+- **When it stops succeeding:** `ingest/check-cronjob.yaml` runs at 23:30 UTC
+  and emails `ADMIN_EMAILS` through Resend when no reconcile has succeeded
+  for 25 hours. It looks for the missing success, so it also covers a job
+  that never started or died before its `ingest_runs` row. The admin's
+  overview shows the same warning. Neither can report the whole cluster
+  being down.
+- **Test the alert:** `kubectl -n asklog-lms create job --from=cronjob/asklog-lms-ingest-check check-now`,
+  then `kubectl -n asklog-lms logs job/check-now`: `check ok`, or the problem
+  and an email. Before the first nightly run it reports that the ingest has
+  never succeeded, which tests the email too.
 - **Run it now:** `kubectl -n asklog-lms create job --from=cronjob/asklog-lms-ingest ingest-now`,
   then `kubectl -n asklog-lms logs job/ingest-now`.
 

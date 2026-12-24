@@ -58,16 +58,23 @@ export function createEmailSender(config: AuthConfig): SendSignInEmail | null {
       if (process.env.NODE_ENV !== "test") console.log(`[auth] sign-in link for ${email.to}: ${email.url}`);
     };
   }
-  return async ({ to, url }) => {
-    const { subject, text, html } = signInEmailContent(url);
-    const response = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${resendApiKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ from: emailFrom, to: [to], subject, text, html }),
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (!response.ok) {
-      throw new Error(`Resend refused the sign-in email: ${response.status} ${await response.text()}`);
-    }
-  };
+  return ({ to, url }) => sendEmail(resendApiKey, { from: emailFrom, to: [to], ...signInEmailContent(url) });
+}
+
+export interface Email {
+  from: string;
+  to: string[];
+  subject: string;
+  text: string;
+  html?: string;
+}
+
+export async function sendEmail(resendApiKey: string, email: Email): Promise<void> {
+  const response = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${resendApiKey}`, "Content-Type": "application/json" },
+    body: JSON.stringify(email),
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!response.ok) throw new Error(`Resend refused the email: ${response.status} ${await response.text()}`);
 }

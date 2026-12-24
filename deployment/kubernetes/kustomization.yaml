@@ -18,6 +18,7 @@ resources:
   - api/service.yaml
   - api/ingress.yaml
   - ingest/cronjob.yaml
+  - ingest/check-cronjob.yaml
   - web/deployment.yaml
   - web/service.yaml
   - web/ingress.yaml

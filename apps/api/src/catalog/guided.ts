@@ -10,6 +10,22 @@ const referencesSection = sql`jsonb_path_query_array(${guidedVersions.outline}, 
 export const noGuidedReference = sql`not exists (select 1 from ${guidedVersions} where ${referencesSection})`;
 
 // A withdrawal matters to current courses and any older cohort still pinned.
+const versionInUse = sql`(
+  ${guidedCourses.publishedVersion} = ${guidedVersions.version} or exists (
+    select 1 from ${guidedEnrollments}
+    where ${guidedEnrollments.courseId} = ${guidedVersions.courseId}
+      and ${guidedEnrollments.version} = ${guidedVersions.version}
+  )
+)`;
+
+/** The ids of every video a guided course plays, as a subquery. */
+export function guidedVideoIds(db: Db) {
+  return db.select({ id: sections.videoId }).from(sections)
+    .innerJoin(guidedVersions, referencesSection)
+    .innerJoin(guidedCourses, eq(guidedCourses.id, guidedVersions.courseId))
+    .where(versionInUse);
+}
+
 // Return one entry per course and video, using the latest affected title.
 export function guidedVideoUses(db: Db, videoIds: string[]) {
   return db.selectDistinctOn([sections.videoId, guidedCourses.id], {
@@ -22,12 +38,6 @@ export function guidedVideoUses(db: Db, videoIds: string[]) {
   }).from(sections)
     .innerJoin(guidedVersions, referencesSection)
     .innerJoin(guidedCourses, eq(guidedCourses.id, guidedVersions.courseId))
-    .where(and(inArray(sections.videoId, videoIds), sql`(
-      ${guidedCourses.publishedVersion} = ${guidedVersions.version} or exists (
-        select 1 from ${guidedEnrollments}
-        where ${guidedEnrollments.courseId} = ${guidedVersions.courseId}
-          and ${guidedEnrollments.version} = ${guidedVersions.version}
-      )
-    )`))
+    .where(and(inArray(sections.videoId, videoIds), versionInUse))
     .orderBy(sections.videoId, guidedCourses.id, sql`${guidedVersions.version} desc`);
 }

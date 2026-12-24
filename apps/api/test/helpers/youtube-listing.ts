@@ -1,12 +1,22 @@
 export const CHANNEL = "UCtestchannel0000000000a";
 
-export const lockup = (id: string, badge?: string) => ({
+export const lockup = (id: string, badge?: string, title = `Stream ${id}`) => ({
   richItemRenderer: {
     content: {
       lockupViewModel: {
         contentId: id,
         contentType: "LOCKUP_CONTENT_TYPE_VIDEO",
-        ...(badge && { metadata: { badges: [{ badgeViewModel: { badgeText: badge, badgeStyle: "BADGE_MEMBERS_ONLY" } }] } }),
+        // Where YouTube puts a badge in a listing.
+        metadata: {
+          lockupMetadataViewModel: {
+            title: { content: title },
+            metadata: {
+              contentMetadataViewModel: {
+                metadataRows: badge ? [{ badges: [{ badgeViewModel: { badgeText: badge, badgeStyle: "BADGE_MEMBERS_ONLY" } }] }] : [],
+              },
+            },
+          },
+        },
       },
     },
   },
