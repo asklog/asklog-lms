@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AdminGate } from "@/components/admin/AdminGate";
 import { slugify } from "@/components/admin/CourseList";
 import { CourseEditor, toDraft, toOutline } from "@/components/admin/CourseEditor";
+import { Overview } from "@/components/admin/Overview";
 import { TopicReview } from "@/components/admin/TopicReview";
 import { TabBar } from "@/components/site/TabBar";
 import { VideoReview } from "@/components/admin/VideoReview";
@@ -63,6 +64,19 @@ const topic: AdminTopic = {
     },
   ],
 };
+
+it("labels the Overview draft count for the video courses tab it opens", async () => {
+  call.mockImplementation(async (fn) => {
+    if (fn === "topics") return { topics: [], page: { hasMore: false } };
+    if (fn === "videos") return { videos: [], page: { hasMore: false }, flaggedCount: 0 };
+    if (fn === "courses") return { courses: [{ status: "published", unavailableCount: 0 }] };
+    throw new Error(`Unexpected request: ${fn}`);
+  });
+  render(<Overview />);
+  const drafts = await screen.findByRole("link", { name: /Video course drafts/ });
+  expect(within(drafts).getByText("0")).toBeTruthy();
+  expect(drafts.getAttribute("href")).toBe("/admin/courses");
+});
 
 describe("AdminGate", () => {
   it("removes the page on sign-out and keeps the full return address", async () => {
