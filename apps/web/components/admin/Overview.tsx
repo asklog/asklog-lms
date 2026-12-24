@@ -58,7 +58,7 @@ export function Overview() {
         <Stat href="/admin/videos" value={flagged} label="Flagged videos" />
         <Stat href="/admin/videos?filter=unconfirmed" value={unconfirmed} label="Videos to confirm" />
         <Stat href="/admin/courses" value={brokenLessons} label="Course lessons not playing" />
-        <Stat href="/admin/courses" value={drafts} label="Draft courses" />
+        <Stat href="/admin/courses" value={drafts} label="Video course drafts" />
       </div>
     </>
   );

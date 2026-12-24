@@ -15,6 +15,7 @@ import { Icon } from "@/components/ui/Icon";
 import { FilterChip } from "@/components/ui/Chip";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/States";
 import { adminCall, failureText } from "@/lib/admin";
+import { adminCourseHref } from "@/lib/links";
 import { useLoad } from "@/lib/useLoad";
 import styles from "./Admin.module.css";
 import { useReviewDecisions, type DecisionState } from "./useReviewDecisions";
@@ -219,14 +220,9 @@ function VideoCard({ video, onChange, busy, setBusy }: DecisionState & {
               {video.courses.map((course, i) => (
                 <span key={course.id}>
                   {i > 0 && ", "}
-                  {course.guided ? (
-                    // The course editor cannot open a guided course.
-                    course.title
-                  ) : (
-                    <Link href={`/admin/course?id=${course.id}`} className="link">
-                      {course.title}
-                    </Link>
-                  )}
+                  <Link href={adminCourseHref(course)} className="link">
+                    {course.title}
+                  </Link>
                   {course.status === "draft" && " (draft)"}
                 </span>
               ))}

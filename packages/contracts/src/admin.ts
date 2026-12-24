@@ -8,6 +8,7 @@
  * are whole seconds from the start of the video.
  */
 import { z } from "zod";
+import { COURSE_LESSONS_MAX } from "./admin-courses.js";
 import { REVIEW_STATUSES, USER_ROLES } from "./catalog.js";
 import { PAGE_OFFSET_MAX, pageSchema } from "./catalog-api.js";
 
@@ -26,6 +27,13 @@ export const TOPIC_NAME_MAX = 80;
 export const adminSessionInput = z.object({});
 export const adminSessionOutput = z.object({ id: z.string(), role: z.enum(USER_ROLES) });
 export type AdminSessionOutput = z.infer<typeof adminSessionOutput>;
+
+/** Check the clips in one draft without sending any unpublished content. */
+export const adminSectionAvailabilityInput = z.strictObject({
+  sectionIds: z.array(id.toLowerCase()).min(1).max(COURSE_LESSONS_MAX),
+});
+export const adminSectionAvailabilityOutput = z.object({ available: z.array(id) });
+export type AdminSectionAvailabilityOutput = z.infer<typeof adminSectionAvailabilityOutput>;
 
 // admin/ingest ----------------------------------------------------------------
 
