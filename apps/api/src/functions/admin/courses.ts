@@ -8,6 +8,7 @@
  * written in two passes, through negative positions, because the unique
  * (module, position) and (course, position) constraints are checked per row.
  */
+import { createHash } from "node:crypto";
 import type {
   AdminCourse,
   AdminCourseOutline,
@@ -39,22 +40,40 @@ export async function listCourses(db: Db): Promise<AdminCourseSummary[]> {
 }
 
 export async function getCourse(db: Db, courseId: string): Promise<AdminCourse> {
-  const [row] = await db.select().from(courses).where(eq(courses.id, courseId));
-  if (!row) throw notFound();
-  const [rows, modules] = await Promise.all([
-    lessonRows([courseId], db),
-    db
-      .select({ id: courseModules.id, title: courseModules.title })
-      .from(courseModules)
-      .where(eq(courseModules.courseId, courseId))
-      .orderBy(asc(courseModules.position)),
+  // A version and the outline it describes must come from one snapshot.
+  return db.transaction(async (tx) => {
+    const [row] = await tx.select().from(courses).where(eq(courses.id, courseId));
+    if (!row) throw notFound();
+    return readCourse(tx, row);
+  }, { isolationLevel: "repeatable read", accessMode: "read only" });
+}
+
+async function readCourse(tx: Tx, row: CourseRow, loaded?: LessonRow[]): Promise<AdminCourse> {
+  const rows = loaded ?? await lessonRows([row.id], tx);
+  const ordered = await tx
+    .select({ id: courseModules.id, title: courseModules.title })
+    .from(courseModules)
+    .where(eq(courseModules.courseId, row.id))
+    .orderBy(asc(courseModules.position));
+  const modules = ordered.map((module) => ({
+    ...module,
+    lessons: rows.filter((lesson) => lesson.moduleId === module.id).map(toAdminLesson),
+  }));
+  return courseSnapshot(summary(row, rows), modules);
+}
+
+function courseSnapshot(course: AdminCourseSummary, modules: AdminCourse["modules"]): AdminCourse {
+  // Only include what replacing the outline can overwrite. A changed goal,
+  // publication status or source video's availability is independent.
+  const outline = modules.map((m) => [
+    m.id, m.title, m.lessons.map((l) => [l.id, l.title, l.kind, l.sectionId ?? l.videoId]),
   ]);
   return {
-    course: summary(row, rows),
-    modules: modules.map((module) => ({
-      ...module,
-      lessons: rows.filter((lesson) => lesson.moduleId === module.id).map(toAdminLesson),
-    })),
+    course,
+    // Publishing and deletion apply to everything reviewed, including source titles.
+    revision: createHash("sha256").update(JSON.stringify({ course, modules })).digest("hex"),
+    modules,
+    outlineVersion: createHash("sha256").update(JSON.stringify(outline)).digest("hex"),
   };
 }
 
@@ -86,6 +105,7 @@ function toAdminLesson(row: LessonRow) {
     videoId: row.video.id,
     sourceTitle: (isSection ? row.sectionTitle : null) ?? row.video.title,
     videoTitle: row.video.title,
+    videoPublishedAt: iso(row.video.publishedAt),
     startSeconds: isSection ? row.startSeconds : null,
     endSeconds: isSection ? row.endSeconds : null,
     available: reason === null,
@@ -103,28 +123,37 @@ export async function createCourse(
   return getCourse(db, row!.id);
 }
 
-export async function updateCourse(db: Db, { courseId, ...change }: AdminCourseUpdateInput): Promise<AdminCourse> {
-  await slugTaken(() =>
+export async function updateCourse(db: Db, { courseId, expectedStatus, expected, ...change }: AdminCourseUpdateInput): Promise<AdminCourse> {
+  return slugTaken(() =>
     db.transaction(async (tx) => {
       const course = await lockCourse(tx, courseId);
+      checkStatus(course, expectedStatus);
+      for (const key of Object.keys(change) as (keyof typeof change)[]) {
+        if (course[key] !== expected[key] && course[key] !== change[key]) {
+          throw new ApiError("These details changed elsewhere. Open the saved course in another tab to compare your edits.", "CONFLICT");
+        }
+      }
       if (change.slug !== undefined && change.slug !== course.slug && course.status === "published") {
         throw new ApiError("A published course's address cannot change: take it back to draft first.", "CONFLICT");
       }
-      await tx
+      const [saved] = await tx
         .update(courses)
         .set({ ...change, updatedAt: new Date() })
-        .where(eq(courses.id, courseId));
+        .where(eq(courses.id, courseId))
+        .returning();
+      // Return the snapshot we wrote before another tab can change its status.
+      return readCourse(tx, saved!);
     }),
   );
-  return getCourse(db, courseId);
 }
 
-export async function deleteCourse(db: Db, courseId: string): Promise<void> {
+export async function deleteCourse(db: Db, courseId: string, revision: string): Promise<void> {
   await db.transaction(async (tx) => {
     const course = await lockCourse(tx, courseId);
     if (course.status === "published") {
       throw new ApiError("Only a draft can be deleted: take the course back to draft first.", "CONFLICT");
     }
+    checkRevision(await readCourse(tx, course), revision);
     await tx.delete(courses).where(eq(courses.id, courseId));
   });
 }
@@ -143,24 +172,27 @@ async function slugTaken<T>(write: () => Promise<T>): Promise<T> {
 
 // Publishing -----------------------------------------------------------------
 
-export async function publishCourse(db: Db, courseId: string, published: boolean): Promise<AdminCourse> {
-  await db.transaction(async (tx) => {
+export async function publishCourse(db: Db, courseId: string, revision: string, published: boolean): Promise<AdminCourse> {
+  return db.transaction(async (tx) => {
     const course = await lockCourse(tx, courseId);
-    if (published === (course.status === "published")) return;
+    if (published) await lockSources(tx, courseId);
+    const rows = await lessonRows([courseId], tx);
+    const current = await readCourse(tx, course, rows);
+    checkRevision(current, revision);
+    if (published === (course.status === "published")) return current;
     if (published) {
-      await lockSources(tx, courseId);
-      const rows = await lessonRows([courseId], tx);
       if (rows.length === 0) throw new ApiError("Add a lesson before publishing.", "CONFLICT");
       const blocked = rows.filter((row) => lessonUnavailable(row) !== null);
       if (blocked.length) throw cannotPlay(blocked);
     }
     const now = new Date();
-    await tx
+    const [saved] = await tx
       .update(courses)
       .set({ status: published ? "published" : "draft", publishedAt: published ? now : null, updatedAt: now })
-      .where(eq(courses.id, courseId));
+      .where(eq(courses.id, courseId))
+      .returning();
+    return courseSnapshot(summary(saved!, rows), current.modules);
   });
-  return getCourse(db, courseId);
 }
 
 function cannotPlay(rows: LessonRow[]): ApiError {
@@ -170,14 +202,19 @@ function cannotPlay(rows: LessonRow[]): ApiError {
 
 // The outline ----------------------------------------------------------------
 
-export async function saveOutline(db: Db, { courseId, modules }: AdminCourseOutline): Promise<AdminCourse> {
-  await db.transaction(async (tx) => {
+export async function saveOutline(db: Db, { courseId, expectedStatus, outlineVersion, modules }: AdminCourseOutline): Promise<AdminCourse> {
+  return db.transaction(async (tx) => {
     const course = await lockCourse(tx, courseId);
+    checkStatus(course, expectedStatus);
+    const current = await readCourse(tx, course);
+    if (outlineVersion !== current.outlineVersion) {
+      throw new ApiError("The outline changed elsewhere. Open the saved course in another tab to compare your edits.", "CONFLICT");
+    }
     const planned = modules.flatMap((module, m) => module.lessons.map((lesson) => ({ ...lesson, module: m })));
     if (course.status === "published" && planned.length === 0) {
       throw new ApiError("A published course needs a lesson: take it back to draft before emptying it.", "CONFLICT");
     }
-    const unchanged = await checkOutline(tx, courseId, modules, planned);
+    const unchanged = await checkOutline(tx, current.modules, modules, planned);
 
     // Out of the way first: what goes, then everything kept onto negative positions.
     const keptLessons = planned.flatMap((lesson) => (lesson.id ? [lesson.id] : []));
@@ -246,14 +283,14 @@ export async function saveOutline(db: Db, { courseId, modules }: AdminCourseOutl
     await tx.update(courses).set({ updatedAt: now }).where(eq(courses.id, courseId));
 
     // A published course gains only lessons that play now; a kept lesson pointed somewhere else counts as gained.
+    if (course.status === "published") await lockSources(tx, courseId);
+    const rows = await lessonRows([courseId], tx);
     if (course.status === "published") {
-      await lockSources(tx, courseId);
-      const added = (await lessonRows([courseId], tx)).filter((row) => !unchanged.has(row.id));
-      const blocked = added.filter((row) => lessonUnavailable(row) !== null);
+      const blocked = rows.filter((row) => !unchanged.has(row.id) && lessonUnavailable(row) !== null);
       if (blocked.length) throw cannotPlay(blocked);
     }
+    return readCourse(tx, { ...course, updatedAt: now }, rows);
   });
-  return getCourse(db, courseId);
 }
 
 type PlannedLesson = AdminCourseOutline["modules"][number]["lessons"][number] & { module: number };
@@ -265,23 +302,12 @@ type PlannedLesson = AdminCourseOutline["modules"][number]["lessons"][number] & 
  */
 async function checkOutline(
   tx: Tx,
-  courseId: string,
+  existing: AdminCourse["modules"],
   modules: AdminCourseOutline["modules"],
   planned: PlannedLesson[],
 ): Promise<Set<string>> {
-  const existing = await tx
-    .select({
-      moduleId: courseModules.id,
-      lessonId: lessons.id,
-      kind: lessons.kind,
-      sectionId: lessons.sectionId,
-      videoId: lessons.videoId,
-    })
-    .from(courseModules)
-    .leftJoin(lessons, eq(lessons.moduleId, courseModules.id))
-    .where(eq(courseModules.courseId, courseId));
-  const ownModules = new Set(existing.map((row) => row.moduleId));
-  const ownLessons = new Set(existing.flatMap((row) => (row.lessonId ? [row.lessonId] : [])));
+  const ownModules = new Set(existing.map((module) => module.id));
+  const stored = new Map(existing.flatMap((module) => module.lessons.map((lesson) => [lesson.id, lesson] as const)));
 
   const invalid = (message: string) => new ApiError(`Invalid input: ${message}`, "INVALID_INPUT");
   const once = (values: string[], what: string) => {
@@ -292,7 +318,7 @@ async function checkOutline(
   once(moduleIds, "module id");
   once(lessonIds, "lesson id");
   if (moduleIds.some((id) => !ownModules.has(id))) throw invalid("a module id is not this course's");
-  if (lessonIds.some((id) => !ownLessons.has(id))) throw invalid("a lesson id is not this course's");
+  if (lessonIds.some((id) => !stored.has(id))) throw invalid("a lesson id is not this course's");
 
   const sectionIds = planned.flatMap((lesson) => (lesson.kind === "section" ? [lesson.sectionId] : []));
   const videoIds = planned.flatMap((lesson) => (lesson.kind === "video" ? [lesson.videoId] : []));
@@ -310,7 +336,6 @@ async function checkOutline(
     if (found.length !== videoIds.length) throw invalid("a video is missing");
   }
 
-  const stored = new Map(existing.flatMap((row) => (row.lessonId ? [[row.lessonId, row]] : [])));
   return new Set(
     planned.flatMap((lesson) => {
       const before = lesson.id ? stored.get(lesson.id) : undefined;
@@ -343,6 +368,21 @@ async function lockSources(tx: Tx, courseId: string): Promise<void> {
     order by id for share
   `);
   await tx.execute(sql`select id from ${sections} where id in (select section_id from (${lessonsOf}) l) order by id for share`);
+}
+
+function checkStatus(course: CourseRow, expected: CourseRow["status"]) {
+  if (course.status !== expected) {
+    throw new ApiError(
+      `This course is now ${course.status === "published" ? "published" : "a draft"}. Your edits were not saved. Open the course in another tab to review them.`,
+      "CONFLICT",
+    );
+  }
+}
+
+function checkRevision(current: AdminCourse, revision: string) {
+  if (current.revision !== revision) {
+    throw new ApiError("This course changed elsewhere. Review the latest version before continuing.", "CONFLICT");
+  }
 }
 
 async function lockCourse(tx: Tx, courseId: string): Promise<CourseRow> {

@@ -4,12 +4,13 @@
  * crosses a new flag the ingest is writing at the same moment.
  */
 import type { AdminVideo, AdminVideoFilter, AdminVideosOutput, AdminVideosQuery } from "@asklog-lms/contracts";
-import { and, asc, count, eq, inArray, isNotNull, isNull, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, eq, getTableColumns, gt, inArray, isNotNull, isNull, sql, type SQL } from "drizzle-orm";
 import { guidedVideoUses } from "../../catalog/guided.js";
 import { nextPageReachable } from "../../catalog/read.js";
 import { ApiError } from "../../core/errors.js";
 import type { Db } from "../../db/client.js";
 import { courseModules, courses, lessons, sections, videos } from "../../db/schema.js";
+import { afterNewest, cursorTime } from "./paging.js";
 
 type VideoRow = typeof videos.$inferSelect;
 
@@ -23,24 +24,32 @@ const filters: Record<AdminVideoFilter, SQL | undefined> = {
 
 const notFound = () => new ApiError("There is no video by that id.", "NOT_FOUND");
 
-export async function listVideos(db: Db, { filter, limit, offset }: AdminVideosQuery): Promise<AdminVideosOutput> {
+export async function listVideos(db: Db, { filter, limit, offset, after }: AdminVideosQuery): Promise<AdminVideosOutput> {
+  const boundary = after && (after.filter === "flagged"
+    ? sql`(${videos.flaggedAt}, ${videos.id}) > (${after.at}::timestamptz, ${after.id}::uuid)`
+    : afterNewest(videos.publishedAt, after.at, gt(videos.id, after.id)));
   const order =
     filter === "flagged"
       ? [asc(videos.flaggedAt), asc(videos.id)]
       : [sql`${videos.publishedAt} desc nulls last`, asc(videos.id)];
   const [rows, [flagged]] = await Promise.all([
     db
-      .select()
+      .select({ ...getTableColumns(videos), at: cursorTime(filter === "flagged" ? videos.flaggedAt : videos.publishedAt) })
       .from(videos)
-      .where(filters[filter])
+      .where(and(filters[filter], boundary))
       .orderBy(...order)
       .limit(limit + 1)
       .offset(offset),
     db.select({ n: count() }).from(videos).where(flagOpen),
   ]);
+  const hasMore = rows.length > limit && nextPageReachable({ limit, offset });
+  const last = rows[limit - 1];
   return {
     videos: await withCourses(db, rows.slice(0, limit)),
-    page: { limit, offset, hasMore: rows.length > limit && nextPageReachable({ limit, offset }) },
+    page: { limit, offset, hasMore },
+    nextCursor: hasMore && last
+      ? filter === "flagged" ? { filter, at: last.at!, id: last.id } : { filter, at: last.at, id: last.id }
+      : null,
     flaggedCount: flagged!.n,
   };
 }

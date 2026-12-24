@@ -66,18 +66,26 @@ export type AdminVideo = z.infer<typeof adminVideoSchema>;
 
 // admin/videos ----------------------------------------------------------------
 
+const videoCursor = z.discriminatedUnion("filter", [
+  z.object({ filter: z.literal("flagged"), at: isoTime, id }),
+  z.object({ filter: z.enum(["unconfirmed", "all"]), at: isoTime.nullable(), id }),
+]);
+
 /** `admin/videos`: flagged ones oldest flag first; the others newest video first. */
 export const adminVideosInput = z.object({
   filter: z.enum(ADMIN_VIDEO_FILTERS).default("flagged"),
   limit: z.number().int().min(1).max(ADMIN_VIDEOS_PAGE_SIZE_MAX).default(ADMIN_VIDEOS_PAGE_SIZE_DEFAULT),
   offset: z.number().int().min(0).max(PAGE_OFFSET_MAX).default(0),
-});
+  /** Pass the previous page's nextCursor unchanged instead of a positional offset. */
+  after: videoCursor.optional(),
+}).refine((q) => !q.after || (q.offset === 0 && q.after.filter === q.filter), "Invalid review cursor");
 export type AdminVideosInput = z.input<typeof adminVideosInput>;
 export type AdminVideosQuery = z.infer<typeof adminVideosInput>;
 
 export const adminVideosOutput = z.object({
   videos: z.array(adminVideoSchema),
   page: pageSchema,
+  nextCursor: videoCursor.nullable(),
   /** Flags waiting for the streamer, whatever the filter: the admin's badge. */
   flaggedCount: z.number(),
 });
