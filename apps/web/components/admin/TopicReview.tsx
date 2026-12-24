@@ -11,7 +11,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/Button";
 import { FilterChip } from "@/components/ui/Chip";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/States";
-import { adminCall, failureText } from "@/lib/admin";
+import { AdminError, adminCall, failureText } from "@/lib/admin";
 import { useLoad } from "@/lib/useLoad";
 import styles from "./Admin.module.css";
 import { useReviewDecisions, type DecisionState } from "./useReviewDecisions";
@@ -104,17 +104,33 @@ function TopicCard({ topic, onChange, busy, setBusy }: DecisionState & {
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState(topic.name);
 
+  // Another tab may have changed the topic: show it as it is now, for a fresh decision.
+  async function refused(e: unknown) {
+    setError(failureText(e));
+    if (!(e instanceof AdminError) || e.code !== "CONFLICT") return;
+    try {
+      onChange(await adminCall<AdminTopic>("topic", { topicId: topic.id }));
+    } catch {
+      // The refusal already says what is in the way.
+    }
+  }
+
   async function update(change: { name?: string; status?: "approved" | "rejected" }) {
     setBusy(true);
     setError(null);
     try {
-      onChange(await adminCall<AdminTopic>("topic-update", { topicId: topic.id, ...change }));
+      onChange(await adminCall<AdminTopic>("topic-update", { topicId: topic.id, expectedName: topic.name, ...change }));
       setRenaming(false);
     } catch (e) {
-      setError(failureText(e));
+      await refused(e);
     } finally {
       setBusy(false);
     }
+  }
+
+  function startRename() {
+    setName(topic.name);
+    setRenaming(true);
   }
 
   function rename(e: FormEvent) {
@@ -129,12 +145,13 @@ function TopicCard({ topic, onChange, busy, setBusy }: DecisionState & {
     try {
       const updated = await adminCall<AdminTopicSection>("topic-section-update", {
         topicId: topic.id,
+        expectedName: topic.name,
         sectionId: section.sectionId,
         status,
       });
       onChange({ ...topic, sections: topic.sections.map((s) => (s.sectionId === updated.sectionId ? updated : s)) });
     } catch (e) {
-      setError(failureText(e));
+      await refused(e);
     } finally {
       setBusy(false);
     }
@@ -170,7 +187,6 @@ function TopicCard({ topic, onChange, busy, setBusy }: DecisionState & {
                 size="sm"
                 variant="ghost"
                 onClick={() => {
-                  setName(topic.name);
                   setError(null);
                   setRenaming(false);
                 }}
@@ -188,7 +204,7 @@ function TopicCard({ topic, onChange, busy, setBusy }: DecisionState & {
         </div>
         <div className={styles.actions}>
           {!renaming && (
-            <Button size="sm" variant="ghost" onClick={() => setRenaming(true)} disabled={busy}>
+            <Button size="sm" variant="ghost" onClick={startRename} disabled={busy}>
               Rename
             </Button>
           )}

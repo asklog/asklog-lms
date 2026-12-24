@@ -178,7 +178,7 @@ describe("TopicReview", () => {
     await userEvent.click(within(card).getByRole("button", { name: "Rename" }));
     await userEvent.click(within(card).getByRole("button", { name: "Cancel" }));
     expect(within(card).getByText("Approved")).toBeTruthy();
-    expect(call).toHaveBeenCalledWith("topic-update", { topicId: topic.id, status: "approved" });
+    expect(call).toHaveBeenCalledWith("topic-update", { topicId: topic.id, expectedName: "PgBouncer", status: "approved" });
   });
 
   it("keeps the active filter and pages after the last fetched topic even when approved", async () => {
@@ -197,6 +197,27 @@ describe("TopicReview", () => {
     expect(screen.getAllByRole("article")).toHaveLength(2);
   });
 
+  it.each(["topic", "section"])("shows the current name when another tab renamed the topic, and decides the %s on it", async (part) => {
+    const renamed = { ...topic, name: "Redis eviction" };
+    const [fn, label] = part === "topic"
+      ? ["topic-update", (name: string) => name && "Approve"] as const
+      : ["topic-section-update", (name: string) => `Approve Too many clients under ${name}`] as const;
+    call.mockResolvedValueOnce({ topics: [topic], page: { hasMore: false } })
+      .mockRejectedValueOnce(new AdminError("CONFLICT", "This topic is now called “Redis eviction”."))
+      .mockResolvedValueOnce(renamed)
+      .mockResolvedValueOnce(part === "topic" ? { ...renamed, status: "approved" } : { ...topic.sections[0], status: "approved" });
+    render(<TopicReview />);
+    await userEvent.click(await screen.findByRole("button", { name: label("PgBouncer") }));
+    const card = await screen.findByRole("article", { name: "Redis eviction" });
+    expect(call).toHaveBeenNthCalledWith(2, fn, expect.objectContaining({ expectedName: "PgBouncer" }));
+    expect(call).toHaveBeenNthCalledWith(3, "topic", { topicId: topic.id });
+    expect(within(card).getByRole("alert").textContent).toContain("Redis eviction");
+    expect(within(card).queryByText("Approved")).toBeNull();
+    await userEvent.click(within(card).getByRole("button", { name: label("Redis eviction") }));
+    await within(card).findByText("Approved");
+    expect(call).toHaveBeenLastCalledWith(fn, expect.objectContaining({ expectedName: "Redis eviction" }));
+  });
+
   it("shows the api's refusal on the topic", async () => {
     call.mockImplementation(async (fn: string) => {
       if (fn === "topics") return { topics: [topic], page: { limit: 50, offset: 0, hasMore: false } };
@@ -210,7 +231,8 @@ describe("TopicReview", () => {
 
   it("holds the topic's decisions while a rename is open, and through a name conflict", async () => {
     call.mockResolvedValueOnce({ topics: [topic], page: { hasMore: false } })
-      .mockRejectedValueOnce(new AdminError("CONFLICT", "That name is taken."));
+      .mockRejectedValueOnce(new AdminError("CONFLICT", "That name is taken."))
+      .mockResolvedValueOnce(topic);
     render(<TopicReview />);
     const card = await screen.findByRole("article", { name: "PgBouncer" });
     const decision = (name: string) => within(card).getByRole("button", { name }).hasAttribute("disabled");
@@ -225,7 +247,7 @@ describe("TopicReview", () => {
     await userEvent.click(within(card).getByRole("button", { name: "Cancel" }));
     expect(within(card).queryByRole("alert")).toBeNull();
     expect([decision("Approve"), decision("Reject")]).toEqual([false, false]);
-    expect(call).toHaveBeenCalledTimes(2);
+    expect(call).toHaveBeenCalledTimes(3);
   });
 });
 

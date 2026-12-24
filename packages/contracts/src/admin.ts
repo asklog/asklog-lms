@@ -85,16 +85,27 @@ export const adminTopicsOutput = z.object({
 });
 export type AdminTopicsOutput = z.infer<typeof adminTopicsOutput>;
 
+// admin/topic -----------------------------------------------------------------
+
+/** `admin/topic`: one topic as it is now, to review again after a `CONFLICT`. */
+export const adminTopicInput = z.object({ topicId: id });
+export const adminTopicOutput = adminTopicSchema;
+
 // admin/topic-update ----------------------------------------------------------
+
+/** The topic's name as the reviewer saw it: another tab may have renamed it since. */
+const expectedName = z.string();
 
 /**
  * `admin/topic-update`: renames a topic, approves or rejects it, or both.
  * A rename keeps the old name in `aliases`. No two topics that are not
- * rejected may share a name, ignoring case: a clash is `CONFLICT`.
+ * rejected may share a name, ignoring case: a clash is `CONFLICT`, and so
+ * is a topic no longer called `expectedName`.
  */
 export const adminTopicUpdateInput = z
   .object({
     topicId: id,
+    expectedName,
     name: z.string().trim().min(1).max(TOPIC_NAME_MAX).optional(),
     status: decision.optional(),
   })
@@ -110,10 +121,11 @@ export const adminTopicUpdateOutput = adminTopicSchema;
 
 /**
  * `admin/topic-section-update`: approves or rejects one section's tag with a
- * topic. A tag cannot be approved while its topic is rejected: `CONFLICT`.
+ * topic. A tag cannot be approved while its topic is rejected, or decided
+ * once the topic is no longer called `expectedName`: `CONFLICT`.
  */
 export const adminTopicSectionUpdateInput = z
-  .object({ topicId: id, sectionId: id, status: decision })
+  .object({ topicId: id, expectedName, sectionId: id, status: decision })
   .strict();
 export type AdminTopicSectionUpdateInput = z.infer<typeof adminTopicSectionUpdateInput>;
 

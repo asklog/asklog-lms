@@ -61,7 +61,8 @@ still accept writes from older tabs without the new checks. No database
 migration is needed for these checks.
 
 The API now requires the reviewed `revision` for publication changes and
-deletion, and `expectedStatus` for details and outline saves. Older requests
+deletion, `expectedStatus` for details and outline saves, and the displayed
+topic name as `expectedName` for topic and section decisions. Older requests
 return `INVALID_INPUT`. Keep any unsaved work in its tab and open a fresh tab
 to compare it with the saved course before reapplying edits. A new editor
 will not open a course returned without a revision.

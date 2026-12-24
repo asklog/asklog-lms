@@ -42,21 +42,23 @@ export async function listTopics(db: Db, { status, limit, offset, after }: Admin
   };
 }
 
-export async function getTopic(db: Db, topicId: string): Promise<AdminTopic | undefined> {
+export async function getTopic(db: Db, topicId: string): Promise<AdminTopic> {
   const [row] = await db.select().from(topics).where(eq(topics.id, topicId));
-  return row && (await withSections(db, [row]))[0];
+  if (!row) throw notFound();
+  return (await withSections(db, [row]))[0]!;
 }
 
 /** Renames a topic (keeping the old name as an alias), sets its status, or both. */
 export async function updateTopic(
   db: Db,
   topicId: string,
-  change: { name?: string; status?: Exclude<ReviewStatus, "proposed"> },
+  { expectedName, ...change }: { expectedName: string; name?: string; status?: Exclude<ReviewStatus, "proposed"> },
 ): Promise<AdminTopic> {
   try {
     await db.transaction(async (tx) => {
       const [topic] = await tx.select().from(topics).where(eq(topics.id, topicId)).for("update");
       if (!topic) throw notFound();
+      checkName(topic, expectedName);
       const renamed = change.name !== undefined && change.name !== topic.name;
       // A change of case only is a correction, not a name worth searching by.
       const keepAlias =
@@ -80,22 +82,22 @@ export async function updateTopic(
     }
     throw error;
   }
-  const topic = await getTopic(db, topicId);
-  if (!topic) throw notFound();
-  return topic;
+  return getTopic(db, topicId);
 }
 
-/** Approves or rejects one section's tag with a topic. */
+/** Approves or rejects one section's tag with a topic, called `expectedName` when a reviewer saw it. */
 export async function updateTopicSection(
   db: Db,
   topicId: string,
   sectionId: string,
   status: Exclude<ReviewStatus, "proposed">,
+  expectedName?: string,
 ): Promise<AdminTopicSection> {
   await db.transaction(async (tx) => {
-    // Held until commit, so a rejection of the topic waits for this change, or this change sees it.
-    const [topic] = await tx.select({ status: topics.status }).from(topics).where(eq(topics.id, topicId)).for("share");
+    // Held until commit, so a rejection or a rename of the topic waits for this change, or this change sees it.
+    const [topic] = await tx.select({ name: topics.name, status: topics.status }).from(topics).where(eq(topics.id, topicId)).for("share");
     if (!topic) throw notFound();
+    if (expectedName !== undefined) checkName(topic, expectedName);
     if (status === "approved" && topic.status === "rejected") {
       throw new ApiError("The topic is rejected: approve the topic before its sections.", "CONFLICT");
     }
@@ -111,6 +113,13 @@ export async function updateTopicSection(
 }
 
 const notFound = () => new ApiError("There is no topic by that id.", "NOT_FOUND");
+
+/** A decision is on the name the reviewer saw, never on one another tab gave the topic since. */
+function checkName(topic: Pick<TopicRow, "name">, expected: string) {
+  if (topic.name !== expected) {
+    throw new ApiError(`This topic is now called “${topic.name}”. Review it before you decide.`, "CONFLICT");
+  }
+}
 
 async function withSections(db: Db, rows: TopicRow[]): Promise<AdminTopic[]> {
   const links = await sectionLinks(db, rows.map((row) => row.id));

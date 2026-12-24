@@ -17,6 +17,8 @@ import {
   adminLibraryOutput,
   adminSessionInput,
   adminSessionOutput,
+  adminTopicInput,
+  adminTopicOutput,
   adminTopicSectionUpdateInput,
   adminTopicSectionUpdateOutput,
   adminTopicsInput,
@@ -33,7 +35,7 @@ import {
 import type { AnyApiFunction } from "../../core/types.js";
 import { db } from "../../db/client.js";
 import { createCourse, deleteCourse, getCourse, library, listCourses, publishCourse, saveOutline, updateCourse } from "./courses.js";
-import { listTopics, updateTopic, updateTopicSection } from "./topics.js";
+import { getTopic, listTopics, updateTopic, updateTopicSection } from "./topics.js";
 import { listVideos, resolveFlag, updateVideo } from "./videos.js";
 
 // The streamer's admin. Every function here is `auth: "admin"`: the api
@@ -58,6 +60,13 @@ export const functions: AnyApiFunction[] = [
     run: async (input) => listTopics(db(), input),
   },
   {
+    name: "topic",
+    auth: "admin",
+    inputSchema: adminTopicInput,
+    outputSchema: adminTopicOutput,
+    run: async ({ topicId }) => getTopic(db(), topicId),
+  },
+  {
     name: "topic-update",
     auth: "admin",
     inputSchema: adminTopicUpdateInput,
@@ -69,7 +78,7 @@ export const functions: AnyApiFunction[] = [
     auth: "admin",
     inputSchema: adminTopicSectionUpdateInput,
     outputSchema: adminTopicSectionUpdateOutput,
-    run: async ({ topicId, sectionId, status }) => updateTopicSection(db(), topicId, sectionId, status),
+    run: async ({ topicId, sectionId, status, expectedName }) => updateTopicSection(db(), topicId, sectionId, status, expectedName),
   },
   {
     name: "courses",
