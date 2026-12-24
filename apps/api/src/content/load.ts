@@ -30,6 +30,9 @@
  *   loader's to change only while nobody has touched it since the loader
  *   wrote it: source, status and author as written, and `updated_at` still
  *   equal to `proposed_at` (every write by the loader sets both).
+ * - A proposed topic the streamer has renamed waits for their approval.
+ * - A tag approved for a section applies to the title it was approved under:
+ *   when a load gives the section another one, only rejections are kept.
  */
 import { TOPIC_SLUG, type StreamContent, type StreamSection, type TopicCatalog } from "@asklog-lms/contracts";
 import { and, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
@@ -300,6 +303,7 @@ async function videoSections(
       counts.sectionsUnchanged++;
     } else {
       await tx.update(sections).set({ ...change, proposedAt: now, updatedAt: now }).where(eq(sections.id, row.id));
+      if (change.title !== undefined) counts.topicTagsRemoved += await dropOldTags(tx, row.id);
       counts.sectionsUpdated++;
     }
     loaded.push({ sectionId: row.id, section });
@@ -328,9 +332,19 @@ async function videoSections(
   return loaded;
 }
 
+/** Removes what others tagged a section with under its old title; the loader's own tags follow the file. */
+async function dropOldTags(tx: Tx, sectionId: string): Promise<number> {
+  // The section is locked by now, as a review locks it first: this sees every review of the old title.
+  const tags = await tx.select().from(sectionTopics).where(eq(sectionTopics.sectionId, sectionId));
+  const old = tags.filter((tag) => tag.status !== "rejected" && !untouched(tag)).map((tag) => tag.topicId);
+  if (old.length > 0) await tx.delete(sectionTopics).where(and(eq(sectionTopics.sectionId, sectionId), inArray(sectionTopics.topicId, old)));
+  return old.length;
+}
+
 /**
  * The ids of these topics, adding or approving them; a topic the streamer
- * rejected is left out. A slug is authoritative: the topic with that slug
+ * rejected is left out, and a proposed one they renamed is left for them to
+ * approve. A slug is authoritative: the topic with that slug
  * is the one, and when it is rejected nothing else stands in for it. A new
  * slug whose name another live topic already has is refused (names are
  * unique among live topics), never merged into it. A topic named by name
@@ -341,26 +355,13 @@ async function topicsNamed(tx: Tx, refs: TopicRef[], counts: LoadCounts, now: Da
   // One topic per slug, and per name ignoring case for topics named by name.
   const unique = new Map(refs.map((ref) => [ref.bySlug ? `slug:${ref.slug}` : `name:${ref.name.toLowerCase()}`, ref]));
   for (const ref of unique.values()) {
-    const bySlug = ref.bySlug
-      ? await tx.select({ id: topics.id, status: topics.status }).from(topics).where(eq(topics.slug, ref.slug))
-      : [];
-    const byName =
-      bySlug.length > 0
-        ? []
-        : await tx
-            .select({ id: topics.id, slug: topics.slug, status: topics.status })
-            .from(topics)
-            .where(sql`lower(${topics.name}) = lower(${ref.name})`);
-    // A slug is never merged into a topic with another slug that shares its name.
-    const namesake = ref.bySlug && byName.find((topic) => topic.status !== "rejected");
-    if (namesake) throw new Error(`topic ${ref.slug}: its name is taken by topic ${namesake.slug}`);
-    const matches = bySlug.length > 0 ? bySlug : byName;
-    const live = matches.find((topic) => topic.status !== "rejected");
+    const { matches, live } = await liveTopic(tx, ref);
     if (live) {
-      if (live.status === "proposed") {
-        // Publish only the file's metadata. A concurrent review takes
-        // precedence, including a rejection while we waited to update.
-        const promoted = await tx
+      ids.add(live.id);
+      // A proposal the streamer renamed is theirs to approve.
+      if (live.status === "proposed" && live.proposedAt?.getTime() === live.updatedAt.getTime()) {
+        // Publish only the file's metadata, never what an agent wrote.
+        await tx
           .update(topics)
           .set({
             name: ref.name,
@@ -371,16 +372,9 @@ async function topicsNamed(tx: Tx, refs: TopicRef[], counts: LoadCounts, now: Da
             status: "approved",
             updatedAt: now,
           })
-          .where(and(eq(topics.id, live.id), eq(topics.status, "proposed")))
-          .returning({ id: topics.id });
-        if (!promoted.length) {
-          const [reviewed] = await tx.select({ status: topics.status }).from(topics).where(eq(topics.id, live.id));
-          if (reviewed?.status === "approved") ids.add(live.id);
-          continue;
-        }
+          .where(eq(topics.id, live.id));
         counts.topicsApproved++;
       }
-      ids.add(live.id);
       continue;
     }
     if (matches.length > 0) continue;
@@ -403,6 +397,35 @@ async function topicsNamed(tx: Tx, refs: TopicRef[], counts: LoadCounts, now: Da
   return [...ids];
 }
 
+/**
+ * The topics a reference matches, and the live one among them. A proposed one
+ * is locked, so no review changes it before it is promoted; when one did
+ * while this waited for the lock, the reference is matched again.
+ */
+async function liveTopic(tx: Tx, ref: TopicRef) {
+  const columns = {
+    id: topics.id,
+    slug: topics.slug,
+    name: topics.name,
+    status: topics.status,
+    proposedAt: topics.proposedAt,
+    updatedAt: topics.updatedAt,
+  };
+  for (;;) {
+    const bySlug = ref.bySlug ? await tx.select(columns).from(topics).where(eq(topics.slug, ref.slug)) : [];
+    const byName =
+      bySlug.length > 0 ? [] : await tx.select(columns).from(topics).where(sql`lower(${topics.name}) = lower(${ref.name})`);
+    // A slug is never merged into a topic with another slug that shares its name.
+    const namesake = ref.bySlug && byName.find((topic) => topic.status !== "rejected");
+    if (namesake) throw new Error(`topic ${ref.slug}: its name is taken by topic ${namesake.slug}`);
+    const matches = bySlug.length > 0 ? bySlug : byName;
+    const live = matches.find((topic) => topic.status !== "rejected");
+    if (live?.status !== "proposed") return { matches, live };
+    const [locked] = await tx.select(columns).from(topics).where(eq(topics.id, live.id)).for("update");
+    if (locked?.updatedAt.getTime() === live.updatedAt.getTime()) return { matches, live };
+  }
+}
+
 /** Makes the section's topic tags match, keeping tags the streamer rejected or someone else added. */
 async function topicTags(tx: Tx, sectionId: string, topicIds: string[], counts: LoadCounts, now: Date): Promise<void> {
   const stored = await tx.select().from(sectionTopics).where(eq(sectionTopics.sectionId, sectionId));
@@ -415,7 +438,8 @@ async function topicTags(tx: Tx, sectionId: string, topicIds: string[], counts: 
     } else if (tag.status === "proposed") {
       await tx
         .update(sectionTopics)
-        .set({ status: "approved", updatedAt: now })
+        // The loader's from here on: a later file may remove it until a reviewer touches it.
+        .set({ status: "approved", proposedBy: LOADER, proposedAt: now, note: null, updatedAt: now })
         .where(and(eq(sectionTopics.sectionId, sectionId), eq(sectionTopics.topicId, topicId), eq(sectionTopics.status, "proposed")));
     }
   }

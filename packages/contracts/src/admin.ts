@@ -54,7 +54,7 @@ const topicCursor = z.object({ proposedAt: isoTime.nullable(), createdAt: isoTim
 
 /** `admin/topics`: topics with every section tagged with them, newest proposal first. */
 export const adminTopicsInput = z.object({
-  /** Only topics in this state; all when absent. */
+  /** Only topics in this state, `proposed` with the approved ones that have a tag to review; all when absent. */
   status: z.enum(REVIEW_STATUSES).optional(),
   limit: z.number().int().min(1).max(ADMIN_TOPICS_PAGE_SIZE_MAX).default(ADMIN_TOPICS_PAGE_SIZE_DEFAULT),
   offset: z.number().int().min(0).max(PAGE_OFFSET_MAX).default(0),
@@ -88,6 +88,7 @@ export const adminTopicSchema = z.object({
   aliases: z.array(z.string()),
   description: z.string().nullable(),
   categoryId: id.nullable(),
+  categoryName: z.string().nullable(),
   status: z.enum(REVIEW_STATUSES),
   /** An agent ("claude", "codex") or "streamer". */
   proposedBy: z.string().nullable(),
@@ -143,10 +144,11 @@ export const adminTopicUpdateOutput = adminTopicSchema;
 /**
  * `admin/topic-section-update`: approves or rejects one section's tag with a
  * topic. A tag cannot be approved while its topic is rejected, or decided
- * once the topic is no longer called `expectedName`: `CONFLICT`.
+ * once the topic is no longer called `expectedName`, or the section
+ * `expectedSectionTitle`: `CONFLICT`.
  */
 export const adminTopicSectionUpdateInput = z
-  .object({ topicId: id, expectedName, sectionId: id, status: decision })
+  .object({ topicId: id, expectedName, sectionId: id, expectedSectionTitle: z.string(), status: decision })
   .strict();
 export type AdminTopicSectionUpdateInput = z.infer<typeof adminTopicSectionUpdateInput>;
 

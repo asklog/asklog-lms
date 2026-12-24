@@ -231,7 +231,9 @@ export async function importProposals(
           aliases: topic.aliases,
           status: "proposed",
           proposedBy: by.proposedBy,
+          // Equal until a reviewer edits it (src/content/load.ts).
           proposedAt: now,
+          updatedAt: now,
           sourceRun: by.sourceRun,
         })
         // A live name is unique ignoring case, independently of the slug.

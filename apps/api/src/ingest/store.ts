@@ -205,6 +205,23 @@ export function ingestStore(database: () => Db = sharedDb, lockTimeoutMs = LOCK_
         const seeds = cut ? [] : spans;
 
         for (const chapter of seeds) {
+          // Another title is another subject: what was tagged and reviewed
+          // under the old one goes, and the section is proposed afresh. The
+          // section is locked before its tags, as a review locks them.
+          const [retitled] = await tx
+            .select({ id: sections.id })
+            .from(sections)
+            .where(
+              and(
+                eq(sections.videoId, video.id),
+                eq(sections.startSeconds, chapter.startSeconds),
+                eq(sections.source, "chapter"),
+                eq(sections.status, "proposed"),
+                ne(sections.title, chapter.title),
+              ),
+            )
+            .for("update");
+          if (retitled) await tx.delete(sectionTopics).where(eq(sectionTopics.sectionId, retitled.id));
           await tx
             .insert(sections)
             .values({
@@ -238,14 +255,9 @@ export function ingestStore(database: () => Db = sharedDb, lockTimeoutMs = LOCK_
           eq(sections.status, "proposed"),
           starts.length > 0 ? notInArray(sections.startSeconds, starts) : undefined,
         );
-        // Tag reviews do not lock the video. Wait for in-flight decisions
-        // here so the DELETE sees them in a fresh READ COMMITTED snapshot.
-        await tx
-          .select({ sectionId: sectionTopics.sectionId })
-          .from(sectionTopics)
-          .innerJoin(sections, eq(sections.id, sectionTopics.sectionId))
-          .where(obsolete)
-          .for("update", { of: sectionTopics });
+        // Tag reviews lock the section, not the video. Wait for in-flight
+        // decisions here so the DELETE sees them in a fresh READ COMMITTED snapshot.
+        await tx.select({ id: sections.id }).from(sections).where(obsolete).orderBy(sections.id).for("update");
         await tx
           .delete(sections)
           .where(

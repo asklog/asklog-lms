@@ -45,6 +45,7 @@ const topic: AdminTopic = {
   aliases: [],
   description: null,
   categoryId: null,
+  categoryName: null,
   status: "proposed",
   proposedBy: "claude",
   proposedAt: "2026-12-06T10:00:00.000Z",
@@ -196,6 +197,19 @@ describe("Overview", () => {
 });
 
 describe("TopicReview", () => {
+  it("shows what approving publishes, and counts the tags waiting on an approved topic", async () => {
+    const generated = { ...topic, slug: "generated-path", description: "Written by an agent.", categoryName: "Databases" };
+    call.mockResolvedValueOnce({ topics: [generated, { ...topic, id: "next", name: "k3s", status: "approved" }], page: { hasMore: false } });
+    render(<TopicReview />);
+    const card = await screen.findByRole("article", { name: "PgBouncer" });
+    expect(within(card).getByText("/topic?slug=generated-path · Category: Databases")).toBeTruthy();
+    expect(within(card).getByText("Written by an agent.")).toBeTruthy();
+    const other = screen.getByRole("article", { name: "k3s" });
+    expect(within(other).getByText(/1 section · 1 to review/)).toBeTruthy();
+    expect(within(other).getByText(/No category/)).toBeTruthy();
+    expect(within(other).getByText("No description.")).toBeTruthy();
+  });
+
   it("keeps a decision on screen once the api answers it", async () => {
     call.mockImplementation(async (fn: string) => {
       if (fn === "topics") return { topics: [topic], page: { limit: 50, offset: 0, hasMore: false } };
@@ -241,7 +255,9 @@ describe("TopicReview", () => {
     render(<TopicReview />);
     await userEvent.click(await screen.findByRole("button", { name: label("PgBouncer") }));
     const card = await screen.findByRole("article", { name: "Redis eviction" });
-    expect(call).toHaveBeenNthCalledWith(2, fn, expect.objectContaining({ expectedName: "PgBouncer" }));
+    expect(call).toHaveBeenNthCalledWith(2, fn, expect.objectContaining({
+      expectedName: "PgBouncer", ...(part === "section" && { expectedSectionTitle: "Too many clients" }),
+    }));
     expect(call).toHaveBeenNthCalledWith(3, "topic", { topicId: topic.id });
     expect(within(card).getByRole("alert").textContent).toContain("Redis eviction");
     expect(within(card).queryByText("Approved")).toBeNull();

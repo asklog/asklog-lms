@@ -12,8 +12,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getTopic, listTopics } from "../src/catalog/read.js";
 import { emptyCounts, loadStreamContent } from "../src/content/load.js";
 import { db, type Db } from "../src/db/client.js";
-import { categories, channels, sections, sectionTopics, topics, videos } from "../src/db/schema.js";
-import { updateTopicSection } from "../src/functions/admin/topics.js";
+import { categories, channels, ingestRuns, sections, sectionTopics, topics, videos } from "../src/db/schema.js";
+import { listTopics as adminTopics, updateTopic, updateTopicSection } from "../src/functions/admin/topics.js";
+import { ingestStore } from "../src/ingest/store.js";
 import { main } from "../src/scripts/topics.js";
 import { importProposals, parseProposal, proposalInput, type ProposalFile, type ProposalInput } from "../src/topics/proposals.js";
 import { useTestDatabase } from "./helpers/database.js";
@@ -107,14 +108,14 @@ function suggest(slug: string): ProposalFile {
   };
 }
 
-function loadReviewed(slug: string | null, entry?: { name: string; description: string }, database: Db = db()) {
+function loadReviewed(slug: string | null, entry?: { name: string; description: string }, database: Db = db(), title = slug ? "Installing k3s" : "Postgres VACUUM") {
   return loadStreamContent(database, {
     video: {
       externalId: "vid00000001", title: "Stream vid00000001", kind: "live", publishedAt: "2026-12-01T18:00:00Z",
       durationSeconds: 3600, description: "", thumbnailUrl: null,
     },
     sections: [{
-      startSeconds: 0, endSeconds: slug ? 600 : 240, title: slug ? "Installing k3s" : "Postgres VACUUM",
+      startSeconds: 0, endSeconds: slug ? 600 : 240, title,
       summary: null, transcript: null, topics: slug ? [slug] : [],
     }],
   }, emptyCounts(), {
@@ -299,6 +300,170 @@ describe("importing proposals", () => {
       ],
     });
     expect((await db().select().from(topics).where(eq(topics.slug, "k3s")))[0]).toMatchObject({ name: "k3s (lightweight Kubernetes)", status: "approved" });
+  });
+});
+
+describe("a reviewer's rename", () => {
+  const page = { limit: 10, offset: 0 };
+  const imported = async (slug: string, name: string) => {
+    const file = suggest(slug);
+    file.topics[0]!.name = name;
+    await importProposals(file, by);
+    return (await db().select().from(topics).where(eq(topics.slug, slug)))[0]!;
+  };
+
+  it("committed while the loader waits is kept, and the reference is matched again", async () => {
+    const topic = await imported("unreviewed-url", "Helm X");
+    const { loading } = await db().transaction(async (tx) => {
+      await updateTopic(tx, topic.id, { expectedName: "Helm X", name: "Helm Charts" });
+      const loading = loadReviewed("Helm X");
+      await waitForBlockedWriter(tx);
+      return { loading };
+    });
+    await loading;
+    expect((await db().select().from(topics).where(eq(topics.id, topic.id)))[0]).toMatchObject({
+      name: "Helm Charts", slug: "unreviewed-url", aliases: ["generated alias", "Helm X"], status: "proposed",
+    });
+    // The file's own topic is a new one.
+    expect((await listTopics()).topics).toMatchObject([{ name: "Helm X", slug: "helm-x" }]);
+  });
+
+  it("is not overwritten or published when the file names the topic's slug", async () => {
+    const topic = await imported("helm-x", "Helm X");
+    await updateTopic(db(), topic.id, { expectedName: "Helm X", name: "Helm Charts" });
+    await loadReviewed("helm-x", { name: "Helm X", description: "Reviewed copy" });
+    await expect(getTopic({ slug: "helm-x", ...page })).rejects.toThrow("No such topic");
+    // Approving it publishes the reviewer's name, with the file's section.
+    await updateTopic(db(), topic.id, { expectedName: "Helm Charts", status: "approved" });
+    expect(await getTopic({ slug: "helm-x", ...page })).toMatchObject({ topic: { name: "Helm Charts" }, stats: { sections: 1 } });
+  });
+});
+
+describe("a section that becomes another subject", () => {
+  const page = { limit: 10, offset: 0 };
+
+  beforeEach(async () => {
+    await db().delete(ingestRuns);
+    await db().insert(topics).values({ slug: "k3s", name: "k3s", status: "approved" });
+  });
+
+  const tagged = async (status?: "approved" | "rejected") => {
+    await importProposals(proposal({ sections: [proposedTag(ids.k3s, ["k3s"])] }), by);
+    const [topic] = await db().select().from(topics);
+    if (status) await updateTopicSection(db(), topic!.id, ids.k3s, status);
+    return topic!;
+  };
+  const queued = async () => (await proposalInput({ limit: 1 })).sections[0];
+  async function chapters(description: string) {
+    await db().update(videos).set({ description }).where(eq(videos.externalId, "vid00000001"));
+    const store = ingestStore();
+    const run = await store.startRun({ kind: "sync", trigger: "manual", triggeredBy: null });
+    try {
+      await store.saveChapterSections(run, "vid00000001");
+    } finally {
+      await store.finishRun(run, { counts: { checked: 0, available: 0, unavailable: 0, sections: 0 }, error: null });
+    }
+  }
+  const rewritten = "0:00 Postgres VACUUM\n4:00 Autovacuum\n10:00 Argo CD sync waves";
+
+  it("loses a tag the loader approved once a later file drops it", async () => {
+    await tagged();
+    await loadReviewed("k3s");
+    expect(await getTopic({ slug: "k3s", ...page })).toMatchObject({ stats: { sections: 1 } });
+    // The same title: only the file's topics changed.
+    await loadReviewed(null, undefined, db(), "Installing k3s");
+    expect(await db().select().from(sectionTopics)).toEqual([]);
+    expect(await queued()).toMatchObject({ sectionId: ids.k3s });
+  });
+
+  it("keeps a tag the loader approved and a reviewer then confirmed, while the title stands", async () => {
+    const topic = await tagged();
+    await loadReviewed("k3s");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await updateTopicSection(db(), topic.id, ids.k3s, "approved");
+    await loadReviewed(null, undefined, db(), "Installing k3s");
+    expect(await db().select().from(sectionTopics)).toMatchObject([{ status: "approved" }]);
+  });
+
+  it.each(["approved", "rejected"] as const)("asks again after the ingest retitles a chapter whose tag was %s", async (status) => {
+    await tagged(status);
+    await chapters(rewritten);
+    expect(await db().select().from(sectionTopics)).toEqual([]);
+    // The id stays, for the clips and progress that point at it.
+    expect(await queued()).toMatchObject({ sectionId: ids.k3s, title: "Postgres VACUUM", endSeconds: 240 });
+    await loadReviewed(null);
+    expect((await getTopic({ slug: "k3s", ...page })).stats.sections).toBe(0);
+  });
+
+  it("keeps an approved tag when only the chapter's end moves", async () => {
+    await tagged("approved");
+    await chapters("0:00 Installing k3s\n4:00 Autovacuum\n10:00 Argo CD sync waves");
+    expect((await db().select().from(sections).where(eq(sections.id, ids.k3s)))[0]).toMatchObject({ endSeconds: 240 });
+    expect(await db().select().from(sectionTopics)).toMatchObject([{ status: "approved" }]);
+  });
+
+  it.each([
+    { status: "approved", left: [] },
+    { status: "rejected", left: [{ status: "rejected" }] },
+  ] as const)("does not publish a reviewed file's section under a tag $status for the old one", async ({ status, left }) => {
+    await tagged(status);
+    await loadReviewed(null);
+    expect((await getTopic({ slug: "k3s", ...page })).stats.sections).toBe(0);
+    expect(await db().select().from(sectionTopics)).toMatchObject(left);
+  });
+
+  it.each(["ingest", "loader"])("waits for a review in progress, then drops it with the old title (%s)", async (writer) => {
+    const topic = await tagged();
+    const { rewriting } = await db().transaction(async (tx) => {
+      await updateTopicSection(tx, topic.id, ids.k3s, "approved", { topicName: "k3s", sectionTitle: "Installing k3s" });
+      const rewriting = writer === "ingest" ? chapters(rewritten) : loadReviewed(null);
+      await waitForBlockedWriter(tx);
+      return { rewriting };
+    });
+    await rewriting;
+    expect(await db().select().from(sectionTopics)).toEqual([]);
+  });
+
+  it("refuses a decision made on the old title", async () => {
+    const topic = await tagged();
+    await chapters(rewritten);
+    const again = await proposalInput({ limit: 1 });
+    revisions.set(ids.k3s, again.sections[0]!.revision);
+    await importProposals(proposal({ sections: [proposedTag(ids.k3s, ["k3s"])] }), by);
+    const seen = { topicName: "k3s", sectionTitle: "Installing k3s" };
+    await expect(updateTopicSection(db(), topic.id, ids.k3s, "approved", seen)).rejects.toMatchObject({
+      code: "CONFLICT", message: "This section is now “Postgres VACUUM”. Review it before you decide.",
+    });
+    expect(await db().select().from(sectionTopics)).toMatchObject([{ status: "proposed" }]);
+  });
+});
+
+describe("the review queue", () => {
+  const queue = async () => (await adminTopics(db(), { status: "proposed", limit: 50, offset: 0 })).topics;
+
+  it("has an approved topic while one of its tags waits, and what approving publishes", async () => {
+    await db().insert(topics).values([
+      { slug: "k3s", name: "k3s", status: "approved" },
+      { slug: "quiet", name: "Quiet", status: "approved" },
+    ]);
+    expect(await importProposals(proposal({ sections: [proposedTag(ids.k3s, ["k3s"])] }), by)).toMatchObject({ topicsAdded: 0, tagsAdded: 1 });
+    const [topic, ...rest] = await queue();
+    expect(rest).toEqual([]);
+    expect(topic).toMatchObject({ slug: "k3s", status: "approved", sections: [{ status: "proposed" }] });
+    await updateTopicSection(db(), topic!.id, ids.k3s, "approved");
+    expect(await queue()).toEqual([]);
+
+    const other = suggest("argo-cd");
+    other.sections = [proposedTag(ids.argo, ["argo-cd"])];
+    await importProposals(other, by);
+    expect(await queue()).toMatchObject([{ slug: "argo-cd", description: "Unreviewed", categoryName: "DevOps", status: "proposed" }]);
+  });
+
+  it("leaves out a rejected topic, whatever its tags", async () => {
+    await importProposals(suggest("k3s"), by);
+    const [topic] = await queue();
+    await updateTopic(db(), topic!.id, { expectedName: topic!.name, status: "rejected" });
+    expect(await queue()).toEqual([]);
   });
 });
 

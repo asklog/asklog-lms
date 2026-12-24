@@ -363,8 +363,10 @@ describe("loadStreamContent", () => {
   });
 
   it("approves a proposed topic the content names, and does not tag a rejected one", async () => {
+    // As topics/proposals.ts writes one nobody has edited.
+    const imported = new Date();
     await db().insert(topics).values([
-      { slug: "helm-x", name: "Helm X", status: "proposed", proposedBy: "claude" },
+      { slug: "helm-x", name: "Helm X", status: "proposed", proposedBy: "claude", proposedAt: imported, updatedAt: imported },
       { slug: "kustomize-x", name: "Kustomize X", status: "rejected", proposedBy: "claude" },
     ]);
     const content = stream("aaaaaaaaaa5");
