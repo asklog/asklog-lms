@@ -98,7 +98,8 @@ export const functions: AnyApiFunction[] = [
     auth: "admin",
     inputSchema: adminTopicSectionUpdateInput,
     outputSchema: adminTopicSectionUpdateOutput,
-    run: async ({ topicId, sectionId, status, expectedName }) => updateTopicSection(db(), topicId, sectionId, status, expectedName),
+    run: async ({ topicId, sectionId, status, expectedName, expectedSectionTitle }) =>
+      updateTopicSection(db(), topicId, sectionId, status, { topicName: expectedName, sectionTitle: expectedSectionTitle }),
   },
   {
     name: "courses",

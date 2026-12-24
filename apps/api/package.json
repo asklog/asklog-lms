@@ -13,6 +13,7 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "topics": "tsx src/scripts/topics.ts",
     "packages:build": "pnpm --filter @asklog-lms/contracts build",
     "db:start": "scripts/db.sh start",
     "db:stop": "scripts/db.sh stop",

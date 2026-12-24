@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/Button";
 import { FilterChip } from "@/components/ui/Chip";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/States";
 import { AdminError, adminCall, failureText } from "@/lib/admin";
+import { topicHref } from "@/lib/links";
 import { useLoad } from "@/lib/useLoad";
 import styles from "./Admin.module.css";
 import { useReviewDecisions, type DecisionState } from "./useReviewDecisions";
@@ -147,6 +148,7 @@ function TopicCard({ topic, onChange, busy, setBusy }: DecisionState & {
         topicId: topic.id,
         expectedName: topic.name,
         sectionId: section.sectionId,
+        expectedSectionTitle: section.sectionTitle,
         status,
       });
       onChange({ ...topic, sections: topic.sections.map((s) => (s.sectionId === updated.sectionId ? updated : s)) });
@@ -157,10 +159,12 @@ function TopicCard({ topic, onChange, busy, setBusy }: DecisionState & {
     }
   }
 
+  const pending = topic.sections.filter((section) => section.status === "proposed").length;
   const meta = [
     topic.proposedBy && `Proposed by ${topic.proposedBy}`,
     topic.aliases.length > 0 && `Also called ${topic.aliases.join(", ")}`,
     `${topic.sections.length} ${topic.sections.length === 1 ? "section" : "sections"}`,
+    topic.status === "approved" && pending > 0 && `${pending} to review`,
   ].filter(Boolean);
 
   return (
@@ -200,7 +204,12 @@ function TopicCard({ topic, onChange, busy, setBusy }: DecisionState & {
             </h2>
           )}
           <p className={styles.meta}>{meta.join(" · ")}</p>
-          {topic.note && <p className="t-small c-2" style={{ marginTop: 8 }}>{topic.note}</p>}
+          {/* What viewers see once the topic is approved. */}
+          <p className={styles.meta}>
+            {topicHref(topic.slug)} · {topic.categoryName ? `Category: ${topic.categoryName}` : "No category"}
+          </p>
+          <p className="t-small" style={{ marginTop: 8 }}>{topic.description || "No description."}</p>
+          {topic.note && <p className="t-small c-2" style={{ marginTop: 8 }}>Agent’s note: {topic.note}</p>}
         </div>
         <div className={styles.actions}>
           {!renaming && (

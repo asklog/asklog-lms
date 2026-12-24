@@ -62,7 +62,8 @@ migration is needed for these checks.
 
 The API now requires the reviewed `revision` for publication changes and
 deletion, `expectedStatus` for details and outline saves, and the displayed
-topic name as `expectedName` for topic and section decisions. Older requests
+topic name as `expectedName` for topic and section decisions, with the
+displayed section title as `expectedSectionTitle`. Older requests
 return `INVALID_INPUT`. Keep any unsaved work in its tab and open a fresh tab
 to compare it with the saved course before reapplying edits. A new editor
 will not open a course returned without a revision.

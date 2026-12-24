@@ -59,6 +59,29 @@ cd bruno && pnpm dlx @usebruno/cli run --env local
 
 Signed out, functions that need an account answer `UNAUTHENTICATED`. To run them as a learner, pass a session cookie (and a lesson id) as secret variables, never written into the collection, for example from 1Password: `op run -- sh -c 'pnpm dlx @usebruno/cli run --env local --env-var "sessionCookie=$SESSION_COOKIE" --env-var "lessonId=$LESSON_ID"'`.
 
+## Proposing section topics
+
+Run this by hand with a signed-in local Codex or Claude CLI. The command sends the taxonomy, section titles, summaries and video metadata to the selected agent. It selects untagged, non-rejected sections of confirmed, available videos that the streamer has not excluded.
+
+```sh
+pnpm --filter @asklog-lms/api topics propose --agent codex --limit 20 --dry-run
+pnpm --filter @asklog-lms/api topics propose --agent claude --limit 20
+```
+
+Both commands save the answer under `apps/api/.topics/`. A dry run stops before writing proposals. To work with the files yourself, export the input and import the answer using paths relative to `apps/api`.
+
+```sh
+pnpm --filter @asklog-lms/api topics export --out .topics-input.json --limit 20
+# Give the exported instructions and data to the agent and save its JSON answer.
+pnpm --filter @asklog-lms/api topics import .topics-answer.json --by codex
+```
+
+To continue even when the agent skips an entire batch, pass `--after CURSOR` to the next `propose` or `export` command. Use the cursor printed by `propose` or the exported JSON's `nextCursor`. A null cursor means the last batch was reached. Omit `--after` to revisit skipped sections from the beginning.
+
+Each answer must copy the exported `sectionId` and `revision` together. Re-export older batches that lack revisions. Both workflows recheck the section under lock and skip it if its content changed, it already has a tag or it is no longer eligible. A rewritten section remains available for a fresh export.
+
+Import keeps existing topics, skips rejected topics and reports naming conflicts. New topics and tags stay private pending review. When reviewed content promotes a topic, the loader uses the reviewed name and description and clears generated aliases and category assignments. A display name alone gets a slug derived from that spelling, with a numeric suffix if needed.
+
 ## Commit convention
 
 Every commit and every pull request title follows [Conventional Commits](https://www.conventionalcommits.org/). Pull requests are squash merged, so the title becomes the commit on `main`.
