@@ -229,24 +229,27 @@ describe("TopicReview", () => {
     expect((await within(card).findByRole("alert")).textContent).toBe("Another topic that is not rejected already has this name.");
   });
 
-  it("holds the topic's decisions while a rename is open, and through a name conflict", async () => {
+  it("holds the topic's and its sections' decisions while a rename is open, and through a name conflict", async () => {
     call.mockResolvedValueOnce({ topics: [topic], page: { hasMore: false } })
       .mockRejectedValueOnce(new AdminError("CONFLICT", "That name is taken."))
       .mockResolvedValueOnce(topic);
     render(<TopicReview />);
     const card = await screen.findByRole("article", { name: "PgBouncer" });
-    const decision = (name: string) => within(card).getByRole("button", { name }).hasAttribute("disabled");
+    const held = () => ["Approve", "Reject", "Approve Too many clients under PgBouncer", "Reject Too many clients under PgBouncer"]
+      .map((name) => within(card).getByRole("button", { name }).hasAttribute("disabled"));
     await userEvent.click(within(card).getByRole("button", { name: "Rename" }));
-    expect([decision("Approve"), decision("Reject")]).toEqual([true, true]);
+    expect(held()).toEqual([true, true, true, true]);
     await userEvent.clear(within(card).getByLabelText("Topic name"));
     await userEvent.type(within(card).getByLabelText("Topic name"), "Pooling");
     await userEvent.click(within(card).getByRole("button", { name: "Save name" }));
     await within(card).findByText("That name is taken.");
     expect(within(card).getByDisplayValue("Pooling")).toBeTruthy();
-    expect([decision("Approve"), decision("Reject")]).toEqual([true, true]);
+    await userEvent.click(within(card).getByRole("button", { name: "Approve Too many clients under PgBouncer" }));
+    expect(within(card).getByRole("alert").textContent).toBe("That name is taken.");
+    expect(held()).toEqual([true, true, true, true]);
     await userEvent.click(within(card).getByRole("button", { name: "Cancel" }));
     expect(within(card).queryByRole("alert")).toBeNull();
-    expect([decision("Approve"), decision("Reject")]).toEqual([false, false]);
+    expect(held()).toEqual([false, false, false, false]);
     expect(call).toHaveBeenCalledTimes(3);
   });
 });

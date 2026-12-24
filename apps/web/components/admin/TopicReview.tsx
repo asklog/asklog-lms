@@ -208,7 +208,7 @@ function TopicCard({ topic, onChange, busy, setBusy }: DecisionState & {
               Rename
             </Button>
           )}
-          {/* A decision would drop the name being typed, so it waits for Save name or Cancel. */}
+          {/* Decisions, on sections too, are on the saved name: they wait for Save name or Cancel. */}
           {topic.status !== "rejected" && (
             <Button size="sm" onClick={() => update({ status: "rejected" })} disabled={busy || renaming}>
               Reject
@@ -247,7 +247,7 @@ function TopicCard({ topic, onChange, busy, setBusy }: DecisionState & {
                     size="sm"
                     variant="ghost"
                     onClick={() => decideSection(section, "rejected")}
-                    disabled={busy}
+                    disabled={busy || renaming}
                     aria-label={`Reject ${section.sectionTitle} under ${topic.name}`}
                   >
                     Reject
@@ -258,7 +258,7 @@ function TopicCard({ topic, onChange, busy, setBusy }: DecisionState & {
                     size="sm"
                     variant="soft"
                     onClick={() => decideSection(section, "approved")}
-                    disabled={busy || topic.status === "rejected"}
+                    disabled={busy || renaming || topic.status === "rejected"}
                     aria-label={`Approve ${section.sectionTitle} under ${topic.name}`}
                     title={topic.status === "rejected" ? "Approve the topic first" : undefined}
                   >
