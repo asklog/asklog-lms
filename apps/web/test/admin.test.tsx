@@ -255,19 +255,20 @@ describe("TopicReview", () => {
 });
 
 describe("VideoReview", () => {
-  it("links a video's courses to their editor, but names a guided course without a link", async () => {
-    const used = { status: "draft", slug: "c" };
+  it("links a video's courses to the video editor by ID and the guided editor by slug", async () => {
     call.mockResolvedValueOnce({
       videos: [{
         id: "video", title: "Stream", flaggedAt: null, durationSeconds: null, availability: "available", playbackConfirmedAt: null,
-        courses: [{ ...used, id: "regular", title: "Regular" }, { ...used, id: "guided", title: "Guided", guided: true }],
+        courses: [
+          { id: "regular", title: "Regular", status: "draft", slug: "video-course" },
+          { id: "guided", title: "Guided", status: "draft", slug: "guided-course", guided: true },
+        ],
       }],
       page: { hasMore: false }, flaggedCount: 0,
     });
     render(<VideoReview />);
     expect((await screen.findByRole("link", { name: "Regular" })).getAttribute("href")).toBe("/admin/course?id=regular");
-    expect(screen.getByText(/Guided/)).toBeTruthy();
-    expect(screen.queryByRole("link", { name: "Guided" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Guided" }).getAttribute("href")).toBe("/admin/courses?type=guided&slug=guided-course");
   });
 
   it("resolves the exact flag reviewed, then gets the next flag without skipping or counting twice", async () => {
