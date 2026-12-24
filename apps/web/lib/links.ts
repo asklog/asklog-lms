@@ -18,6 +18,13 @@ export const categoryHref = (slug: string) => `/topics#${encodeURIComponent(slug
 
 export const courseHref = (slug: string) => `/course?slug=${encodeURIComponent(slug)}`;
 
+/** Guided editors use a slug. Video courses use the catalog record id. */
+export function adminCourseHref(course: { guided: true; slug: string } | { guided?: boolean; slug: string; id: string }) {
+  return course.guided
+    ? `/admin/courses?type=guided&slug=${encodeURIComponent(course.slug)}`
+    : `/admin/course?id=${encodeURIComponent(course.id)}`;
+}
+
 /** The section player, from the section's start or from a moment inside it. */
 export function sectionHref(id: string, at?: number): string {
   const t = at === undefined ? "" : `&t=${Math.floor(at)}`;

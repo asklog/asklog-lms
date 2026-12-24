@@ -5,61 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { channelListing, parsePage } from "../src/ingest/youtube/listing.js";
-
-const CHANNEL = "UCtestchannel0000000000a";
-
-const lockup = (id: string, badge?: string) => ({
-  richItemRenderer: {
-    content: {
-      lockupViewModel: {
-        contentId: id,
-        contentType: "LOCKUP_CONTENT_TYPE_VIDEO",
-        ...(badge && { metadata: { badges: [{ badgeViewModel: { badgeText: badge, badgeStyle: "BADGE_MEMBERS_ONLY" } }] } }),
-      },
-    },
-  },
-});
-const more = (token: string) => ({ continuationItemRenderer: { continuationEndpoint: { continuationCommand: { token } } } });
-
-/** A channel page with `tab` selected, listing `items`. */
-function page(tab: string, items: unknown[], channelId = CHANNEL): string {
-  const data = {
-    metadata: { channelMetadataRenderer: { externalId: channelId } },
-    contents: {
-      twoColumnBrowseResultsRenderer: {
-        tabs: [
-          { tabRenderer: { selected: false, endpoint: { commandMetadata: { webCommandMetadata: { url: "/@test/featured" } } } } },
-          {
-            tabRenderer: {
-              selected: true,
-              endpoint: { commandMetadata: { webCommandMetadata: { url: `/@test/${tab}` } } },
-              content: { richGridRenderer: { contents: items } },
-            },
-          },
-        ],
-      },
-    },
-  };
-  return `<html><script>ytcfg.set({"INNERTUBE_CLIENT_VERSION":"2.1"});</script><script>var ytInitialData = ${JSON.stringify(data)};</script></html>`;
-}
-
-function serving(pages: Record<string, string>, continuations: Record<string, unknown[]> = {}) {
-  const requests: string[] = [];
-  const fake = (async (url: string, init?: RequestInit) => {
-    if (url.endsWith("/youtubei/v1/browse")) {
-      const token = (JSON.parse(String(init?.body)) as { continuation: string }).continuation;
-      requests.push(`browse ${token}`);
-      const items = continuations[token];
-      return items
-        ? Response.json({ onResponseReceivedActions: [{ appendContinuationItemsAction: { continuationItems: items } }] })
-        : new Response("", { status: 404 });
-    }
-    const tab = url.split("/").at(-1)!;
-    requests.push(tab);
-    return pages[tab] ? new Response(pages[tab]) : new Response("", { status: 404 });
-  }) as typeof fetch;
-  return { fetch: fake, requests };
-}
+import { CHANNEL, lockup, more, page, serving } from "./helpers/youtube-listing.js";
 
 describe("channelListing", () => {
   it("reads both tabs and every continuation, leaving out members-only videos", async () => {
@@ -75,6 +21,60 @@ describe("channelListing", () => {
 
     expect([...ids].sort()).toEqual(["live0000001", "live0000002", "live0000003", "upload00001"]);
     expect(requests).toEqual(["streams", "browse t1", "browse t2", "videos"]);
+  });
+
+  it("allows overlap and counts new raw IDs per tab even when they are members-only or on the other tab", async () => {
+    const { fetch } = serving(
+      {
+        streams: page("streams", [lockup("live0000001"), more("live")], CHANNEL, ["videos"]),
+        videos: page("videos", [lockup("upload00001"), more("uploads")], CHANNEL, ["streams"]),
+      },
+      {
+        live: [lockup("live0000001"), lockup("members0001", "Members only")],
+        uploads: [lockup("upload00001"), lockup("live0000001")],
+      },
+    );
+
+    expect([...(await channelListing(CHANNEL, { fetch }))].sort()).toEqual(["live0000001", "upload00001"]);
+  });
+
+  it.each(["first", "last"])("excludes duplicate IDs when the members-only badge appears %s across pages", async (order) => {
+    const copies = [lockup("live0000001", "Members only"), lockup("live0000001")];
+    if (order === "last") copies.reverse();
+    const { fetch } = serving(
+      { streams: page("streams", [copies[0], more("next")]), videos: page("featured", []) },
+      { next: [copies[1], lockup("live0000002")] },
+    );
+
+    expect([...(await channelListing(CHANNEL, { fetch }))]).toEqual(["live0000002"]);
+  });
+
+  it.each(["Members Only", "MEMBERS_ONLY"])("keeps a public video titled %s, on one tab or both", async (title) => {
+    const { fetch } = serving({
+      streams: page("streams", [lockup("live0000001", undefined, title), lockup("live0000002", undefined, title)], CHANNEL, ["videos"]),
+      videos: page("videos", [lockup("live0000001")], CHANNEL, ["streams"]),
+    });
+    expect([...(await channelListing(CHANNEL, { fetch }))].sort()).toEqual(["live0000001", "live0000002"]);
+  });
+
+  it("recognizes advertised tab paths with a trailing slash or query string", async () => {
+    const { fetch } = serving({
+      streams: page("featured", []),
+      videos: page("videos", [lockup("upload00001")], CHANNEL, ["streams/?view=2"]),
+    });
+    await expect(channelListing(CHANNEL, { fetch })).rejects.toThrow("streams: advertised tab was not read");
+  });
+
+  it("refuses a replay of an earlier page even with a new continuation token", async () => {
+    const { fetch } = serving(
+      { streams: page("streams", [lockup("live0000001"), more("t1")]), videos: page("featured", []) },
+      {
+        t1: [lockup("live0000002"), more("t2")],
+        t2: [lockup("live0000001"), more("t3")],
+        t3: [lockup("live0000003")],
+      },
+    );
+    await expect(channelListing(CHANNEL, { fetch })).rejects.toThrow("streams, page 3: no new videos");
   });
 
   it("skips a tab the channel does not have", async () => {
@@ -115,7 +115,7 @@ describe("an unrecognized listing is unknown, never empty", () => {
 
   it("refuses a page that offers the tab but shows another", async () => {
     // The Live tab is listed, but Featured comes back selected.
-    const html = page("featured", []).replace('"tabs":[', '"tabs":[{"tabRenderer":{"selected":false,"endpoint":{"commandMetadata":{"webCommandMetadata":{"url":"/@test/streams"}}}}},');
+    const html = page("featured", [], CHANNEL, ["streams"]);
     const { fetch } = serving({ streams: html });
 
     await expect(channelListing(CHANNEL, { fetch })).rejects.toThrow("streams: the channel offers the tab, but another one is shown");

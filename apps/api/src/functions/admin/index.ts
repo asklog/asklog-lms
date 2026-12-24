@@ -13,10 +13,16 @@ import {
   adminCoursesOutput,
   adminCourseUpdateInput,
   adminCourseUpdateOutput,
+  adminIngestInput,
+  adminIngestOutput,
   adminLibraryInput,
   adminLibraryOutput,
+  adminSectionAvailabilityInput,
+  adminSectionAvailabilityOutput,
   adminSessionInput,
   adminSessionOutput,
+  adminTopicInput,
+  adminTopicOutput,
   adminTopicSectionUpdateInput,
   adminTopicSectionUpdateOutput,
   adminTopicsInput,
@@ -32,8 +38,10 @@ import {
 } from "@asklog-lms/contracts";
 import type { AnyApiFunction } from "../../core/types.js";
 import { db } from "../../db/client.js";
+import { ingestHealth } from "../../ingest/health.js";
 import { createCourse, deleteCourse, getCourse, library, listCourses, publishCourse, saveOutline, updateCourse } from "./courses.js";
-import { listTopics, updateTopic, updateTopicSection } from "./topics.js";
+import { sectionAvailability } from "./sections.js";
+import { getTopic, listTopics, updateTopic, updateTopicSection } from "./topics.js";
 import { listVideos, resolveFlag, updateVideo } from "./videos.js";
 
 // The streamer's admin. Every function here is `auth: "admin"`: the api
@@ -51,11 +59,32 @@ export const functions: AnyApiFunction[] = [
     run: async (_input, { caller }) => ({ id: caller.id, role: caller.role }),
   },
   {
+    name: "section-availability",
+    auth: "admin",
+    inputSchema: adminSectionAvailabilityInput,
+    outputSchema: adminSectionAvailabilityOutput,
+    run: async ({ sectionIds }) => sectionAvailability(db(), sectionIds),
+  },
+  {
+    name: "ingest",
+    auth: "admin",
+    inputSchema: adminIngestInput,
+    outputSchema: adminIngestOutput,
+    run: async () => ingestHealth(db()),
+  },
+  {
     name: "topics",
     auth: "admin",
     inputSchema: adminTopicsInput,
     outputSchema: adminTopicsOutput,
     run: async (input) => listTopics(db(), input),
+  },
+  {
+    name: "topic",
+    auth: "admin",
+    inputSchema: adminTopicInput,
+    outputSchema: adminTopicOutput,
+    run: async ({ topicId }) => getTopic(db(), topicId),
   },
   {
     name: "topic-update",
@@ -69,7 +98,7 @@ export const functions: AnyApiFunction[] = [
     auth: "admin",
     inputSchema: adminTopicSectionUpdateInput,
     outputSchema: adminTopicSectionUpdateOutput,
-    run: async ({ topicId, sectionId, status }) => updateTopicSection(db(), topicId, sectionId, status),
+    run: async ({ topicId, sectionId, status, expectedName }) => updateTopicSection(db(), topicId, sectionId, status, expectedName),
   },
   {
     name: "courses",
@@ -111,15 +140,15 @@ export const functions: AnyApiFunction[] = [
     auth: "admin",
     inputSchema: adminCoursePublishInput,
     outputSchema: adminCoursePublishOutput,
-    run: async ({ courseId, published }) => publishCourse(db(), courseId, published),
+    run: async ({ courseId, revision, published }) => publishCourse(db(), courseId, revision, published),
   },
   {
     name: "course-delete",
     auth: "admin",
     inputSchema: adminCourseDeleteInput,
     outputSchema: adminCourseDeleteOutput,
-    run: async ({ courseId }) => {
-      await deleteCourse(db(), courseId);
+    run: async ({ courseId, revision }) => {
+      await deleteCourse(db(), courseId, revision);
       return {};
     },
   },

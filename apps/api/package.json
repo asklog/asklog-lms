@@ -20,7 +20,8 @@
     "db:generate": "pnpm packages:build && drizzle-kit generate",
     "db:migrate": "tsx src/db/migrate.ts",
     "db:seed": "tsx scripts/seed.ts",
-    "load-content": "tsx scripts/load-content.ts"
+    "load-content": "tsx scripts/load-content.ts",
+    "ingest": "tsx src/scripts/ingest.ts"
   },
   "dependencies": {
     "@asklog-lms/contracts": "workspace:*",

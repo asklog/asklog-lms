@@ -28,6 +28,7 @@ RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
  && pnpm --filter @asklog-lms/api deploy --prod /out \
  && test -f /out/dist/server.js \
  && test -f /out/dist/db/migrate.js \
+ && test -f /out/dist/scripts/ingest.js \
  && test -d /out/drizzle
 
 FROM node:24-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
