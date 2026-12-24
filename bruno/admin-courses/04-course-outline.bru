@@ -15,7 +15,11 @@ headers {
 }
 
 body:json {
-  { "courseId": "{{courseId}}", "modules": [{ "title": "Start", "lessons": [{ "kind": "section", "sectionId": "{{sectionId}}" }] }] }
+  { "courseId": "{{courseId}}", "expectedStatus": "{{expectedStatus}}", "outlineVersion": "{{outlineVersion}}", "modules": [{ "title": "Start", "lessons": [{ "kind": "section", "sectionId": "{{sectionId}}" }] }] }
+}
+
+script:post-response {
+  if (res.body.status === "ok") bru.setVar("courseRevision", res.body.output.revision);
 }
 
 tests {

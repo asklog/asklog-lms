@@ -103,6 +103,35 @@ describe("admin/videos", () => {
     });
   });
 
+  it.each(["flagged", "unconfirmed"])("continues the %s queue after concurrent decisions remove the anchor", async (filter) => {
+    const [channel] = await db().select({ id: channels.id }).from(channels);
+    const flagged = filter === "flagged";
+    try {
+      await db().insert(videos).values(Array.from({ length: 50 }, (_, i) => ({
+        channelId: channel!.id, externalId: `cursor-${i}`, title: `Review ${i}`,
+        privacyStatus: "public" as const, embeddable: true, availability: "available" as const,
+        durationSeconds: 60, flaggedAt: flagged ? new Date(FLAGGED_AT) : null,
+      })));
+      const query = { filter, limit: 50 };
+      const first = (await call("admin/videos", query)).output;
+      const last = (await call("admin/videos", { ...query, offset: 50 })).output.videos;
+      expect(last).toHaveLength(1);
+      expect(first.nextCursor).toMatchObject({ filter, id: first.videos[49].id });
+      for (const index of [0, 49]) {
+        const videoId = first.videos[index].id;
+        const result = flagged
+          ? await call("admin/video-resolve", { videoId, flaggedAt: FLAGGED_AT, resolution: "Done" })
+          : await call("admin/video-update", { videoId, excluded: true });
+        expect(result.status).toBe("ok");
+      }
+      const next = await call("admin/videos", { ...query, after: first.nextCursor });
+      expect(next.output).toMatchObject({ videos: last, nextCursor: null });
+      expect(await call("admin/videos", { filter: "all", after: first.nextCursor })).toMatchObject(refused("INVALID_INPUT"));
+    } finally {
+      await db().delete(videos).where(like(videos.externalId, "cursor-%"));
+    }
+  });
+
   it("lists videos waiting for playback confirmation, and all videos newest first", async () => {
     const unconfirmed = await call("admin/videos", { filter: "unconfirmed" });
     expect(unconfirmed.output.videos.map((v: { title: string }) => v.title)).toEqual([NEW]);

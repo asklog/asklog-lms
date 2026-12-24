@@ -1,6 +1,6 @@
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { db } from "../src/db/client.js";
@@ -91,8 +91,8 @@ describe("admin functions", () => {
     for (const [fn, data] of [
       ["admin/session", {}],
       ["admin/topics", {}],
-      ["admin/topic-update", { topicId: argo, status: "approved" }],
-      ["admin/topic-section-update", { topicId: argo, sectionId: sectionIds[0], status: "approved" }],
+      ["admin/topic-update", { topicId: argo, expectedName: "Argo CD", status: "approved" }],
+      ["admin/topic-section-update", { topicId: argo, expectedName: "Argo CD", sectionId: sectionIds[0], status: "approved" }],
     ] as const) {
       expect(await call(fn, data, null)).toMatchObject(refused("UNAUTHENTICATED"));
       expect(await call(fn, data, "ana")).toMatchObject(refused("FORBIDDEN"));
@@ -127,11 +127,40 @@ describe("admin/topics", () => {
   });
 
   it("filters by status and pages", async () => {
-    await call("admin/topic-update", { topicId: helm, status: "approved" });
+    await call("admin/topic-update", { topicId: helm, expectedName: "Helm", status: "approved" });
     const approved = await call("admin/topics", { status: "approved" });
     expect(approved.output.topics.map((t: { name: string }) => t.name)).toEqual(["Helm"]);
     const first = await call("admin/topics", { limit: 1 });
     expect(first.output.page.hasMore).toBe(true);
+  });
+
+  it("reaches topic 51 when a decision moves the page boundary, even for equal and null timestamps", async () => {
+    await db().insert(topics).values(Array.from({ length: 49 }, (_, i) => ({ slug: `t-${i}`, name: `T ${i}` })));
+    const query = { status: "proposed", limit: 50 };
+    const first = (await call("admin/topics", query)).output;
+    const last = (await call("admin/topics", { ...query, offset: 50 })).output.topics;
+    expect(first.nextCursor).toMatchObject({ proposedAt: null, id: first.topics[49].id });
+    expect(last).toHaveLength(1);
+    // A different tab made both decisions. The anchor itself has left the queue.
+    for (const index of [0, 49]) {
+      await call("admin/topic-update", { topicId: first.topics[index].id, expectedName: first.topics[index].name, status: "approved" });
+    }
+    const next = await call("admin/topics", { ...query, after: first.nextCursor });
+    expect(next.output).toMatchObject({ topics: last, nextCursor: null });
+  });
+
+  it("preserves sub-millisecond proposal and creation times in the cursor", async () => {
+    await db().update(topics).set({
+      proposedAt: sql`'2026-12-01 10:00:00.000777+00'::timestamptz`,
+      createdAt: sql`'2026-12-01 10:00:00.000456+00'::timestamptz`,
+    });
+    const first = (await call("admin/topics", { limit: 1 })).output;
+    expect(first.nextCursor).toMatchObject({
+      proposedAt: "2026-12-01T10:00:00.000777Z", createdAt: "2026-12-01T10:00:00.000456Z",
+    });
+    const next = (await call("admin/topics", { limit: 1, after: first.nextCursor })).output;
+    expect(next.topics).toHaveLength(1);
+    expect(next.topics[0].id).not.toBe(first.topics[0].id);
   });
 
   it("offers a next page only while its offset is one the caller may ask for", async () => {
@@ -151,52 +180,72 @@ describe("admin/topics", () => {
 
 describe("admin/topic-update", () => {
   it("approves a topic", async () => {
-    const answer = await call("admin/topic-update", { topicId: argo, status: "approved" });
+    const answer = await call("admin/topic-update", { topicId: argo, expectedName: "Argo CD", status: "approved" });
     expect(answer).toMatchObject({ status: "ok", output: { id: argo, status: "approved", name: "Argo CD" } });
   });
 
   it("renames a topic and keeps the old name as an alias", async () => {
-    const answer = await call("admin/topic-update", { topicId: argo, name: "  Argo CD sync  " });
+    const answer = await call("admin/topic-update", { topicId: argo, expectedName: "Argo CD", name: "  Argo CD sync  " });
     expect(answer.output).toMatchObject({ name: "Argo CD sync", aliases: ["Argo CD"] });
     // A change of case is a correction: no alias for it.
-    const recased = await call("admin/topic-update", { topicId: helm, name: "HELM" });
+    const recased = await call("admin/topic-update", { topicId: helm, expectedName: "Helm", name: "HELM" });
     expect(recased.output).toMatchObject({ name: "HELM", aliases: [] });
   });
 
   it("refuses a name another live topic has, ignoring case", async () => {
-    expect(await call("admin/topic-update", { topicId: helm, name: "argo cd" })).toMatchObject(refused("CONFLICT"));
+    expect(await call("admin/topic-update", { topicId: helm, expectedName: "Helm", name: "argo cd" })).toMatchObject(refused("CONFLICT"));
   });
 
   it("allows a rejected topic's name, but not bringing the rejected one back while it is taken", async () => {
-    await call("admin/topic-update", { topicId: argo, status: "rejected" });
-    expect(await call("admin/topic-update", { topicId: helm, name: "ARGO CD" })).toMatchObject({ status: "ok" });
+    await call("admin/topic-update", { topicId: argo, expectedName: "Argo CD", status: "rejected" });
+    expect(await call("admin/topic-update", { topicId: helm, expectedName: "Helm", name: "ARGO CD" })).toMatchObject({ status: "ok" });
     // A status-only change is held to the same rule.
-    expect(await call("admin/topic-update", { topicId: argo, status: "approved" })).toMatchObject(refused("CONFLICT"));
+    expect(await call("admin/topic-update", { topicId: argo, expectedName: "Argo CD", status: "approved" })).toMatchObject(refused("CONFLICT"));
   });
 
   it("holds the name rule when two renames race", async () => {
     const answers = await Promise.all([
-      call("admin/topic-update", { topicId: argo, name: "Kubernetes" }),
-      call("admin/topic-update", { topicId: helm, name: "kubernetes" }),
+      call("admin/topic-update", { topicId: argo, expectedName: "Argo CD", name: "Kubernetes" }),
+      call("admin/topic-update", { topicId: helm, expectedName: "Helm", name: "kubernetes" }),
     ]);
     expect(answers.map((a) => a.status).sort()).toEqual(["error", "ok"]);
     expect(answers.find((a) => a.status === "error")).toMatchObject(refused("CONFLICT"));
   });
 
+  it("refuses a decision or a rename on a name another tab has changed, then takes one on the current name", async () => {
+    await call("admin/topic-update", { topicId: argo, expectedName: "Argo CD", name: "Redis eviction" });
+    for (const change of [{ status: "approved" }, { status: "rejected" }, { name: "GitOps" }]) {
+      expect(await call("admin/topic-update", { topicId: argo, expectedName: "Argo CD", ...change })).toMatchObject({
+        ...refused("CONFLICT"),
+        errorMessage: "This topic is now called “Redis eviction”. Review it before you decide.",
+      });
+    }
+    const { output } = await call("admin/topic", { topicId: argo });
+    expect(output).toMatchObject({ name: "Redis eviction", status: "proposed", sections: [{ status: "proposed" }, { status: "proposed" }] });
+    expect(await call("admin/topic-update", { topicId: argo, expectedName: output.name, status: "approved" })).toMatchObject({
+      output: { name: "Redis eviction", status: "approved" },
+    });
+  });
+
+  it("needs the name the reviewer saw", async () => {
+    expect(await call("admin/topic-update", { topicId: argo, status: "approved" })).toMatchObject(refused("INVALID_INPUT"));
+    expect(await call("admin/topic", { topicId: "00000000-0000-4000-8000-000000000000" })).toMatchObject(refused("NOT_FOUND"));
+  });
+
   it("refuses an empty change, a missing topic, or setting proposed", async () => {
-    expect(await call("admin/topic-update", { topicId: argo })).toMatchObject(refused("INVALID_INPUT"));
-    expect(await call("admin/topic-update", { topicId: argo, status: "proposed" })).toMatchObject(refused("INVALID_INPUT"));
-    expect(await call("admin/topic-update", { topicId: argo, name: "   " })).toMatchObject(refused("INVALID_INPUT"));
-    expect(await call("admin/topic-update", { topicId: argo, slug: "x", status: "approved" })).toMatchObject(refused("INVALID_INPUT"));
+    expect(await call("admin/topic-update", { topicId: argo, expectedName: "Argo CD" })).toMatchObject(refused("INVALID_INPUT"));
+    expect(await call("admin/topic-update", { topicId: argo, expectedName: "Argo CD", status: "proposed" })).toMatchObject(refused("INVALID_INPUT"));
+    expect(await call("admin/topic-update", { topicId: argo, expectedName: "Argo CD", name: "   " })).toMatchObject(refused("INVALID_INPUT"));
+    expect(await call("admin/topic-update", { topicId: argo, expectedName: "Argo CD", slug: "x", status: "approved" })).toMatchObject(refused("INVALID_INPUT"));
     expect(
-      await call("admin/topic-update", { topicId: "00000000-0000-4000-8000-000000000000", status: "approved" }),
+      await call("admin/topic-update", { topicId: "00000000-0000-4000-8000-000000000000", expectedName: "Gone", status: "approved" }),
     ).toMatchObject(refused("NOT_FOUND"));
   });
 });
 
 describe("admin/topic-section-update", () => {
   it("approves one section's tag and leaves the others", async () => {
-    const answer = await call("admin/topic-section-update", { topicId: argo, sectionId: sectionIds[1], status: "approved" });
+    const answer = await call("admin/topic-section-update", { topicId: argo, expectedName: "Argo CD", sectionId: sectionIds[1], status: "approved" });
     expect(answer).toMatchObject({ status: "ok", output: { sectionId: sectionIds[1], sectionTitle: "Argo CD sync", status: "approved" } });
     const { output } = await call("admin/topics", {});
     const argoTopic = output.topics.find((t: { id: string }) => t.id === argo);
@@ -204,12 +253,12 @@ describe("admin/topic-section-update", () => {
   });
 
   it("refuses to approve a tag under a rejected topic, but may reject it", async () => {
-    await call("admin/topic-update", { topicId: argo, status: "rejected" });
+    await call("admin/topic-update", { topicId: argo, expectedName: "Argo CD", status: "rejected" });
     expect(
-      await call("admin/topic-section-update", { topicId: argo, sectionId: sectionIds[0], status: "approved" }),
+      await call("admin/topic-section-update", { topicId: argo, expectedName: "Argo CD", sectionId: sectionIds[0], status: "approved" }),
     ).toMatchObject(refused("CONFLICT"));
     expect(
-      await call("admin/topic-section-update", { topicId: argo, sectionId: sectionIds[0], status: "rejected" }),
+      await call("admin/topic-section-update", { topicId: argo, expectedName: "Argo CD", sectionId: sectionIds[0], status: "rejected" }),
     ).toMatchObject({ status: "ok", output: { status: "rejected" } });
   });
 
@@ -218,7 +267,7 @@ describe("admin/topic-section-update", () => {
     let settled = false;
     await db().transaction(async (tx) => {
       await tx.update(topics).set({ status: "rejected" }).where(eq(topics.id, argo));
-      answer = call("admin/topic-section-update", { topicId: argo, sectionId: sectionIds[0], status: "approved" });
+      answer = call("admin/topic-section-update", { topicId: argo, expectedName: "Argo CD", sectionId: sectionIds[0], status: "approved" });
       void answer.then(() => (settled = true));
       await new Promise((resolve) => setTimeout(resolve, 300));
       // The approval is blocked on the topic's row, not decided from a stale read.
@@ -229,13 +278,29 @@ describe("admin/topic-section-update", () => {
     expect(row!.status).toBe("proposed");
   });
 
+  it.each(["approved", "rejected"])("waits for a rename still in progress, then refuses a section %s under the old name", async (status) => {
+    let answer: Promise<unknown> | undefined;
+    let settled = false;
+    await db().transaction(async (tx) => {
+      await tx.update(topics).set({ name: "Queue metrics" }).where(eq(topics.id, argo));
+      answer = call("admin/topic-section-update", { topicId: argo, expectedName: "Argo CD", sectionId: sectionIds[0], status });
+      void answer.then(() => (settled = true));
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(settled).toBe(false);
+    });
+    expect(await answer).toMatchObject(refused("CONFLICT"));
+    const [row] = await db().select().from(sectionTopics).where(eq(sectionTopics.sectionId, sectionIds[0]!));
+    expect(row!.status).toBe("proposed");
+  });
+
   it("answers NOT_FOUND for a section the topic does not tag, or a missing topic", async () => {
     expect(
-      await call("admin/topic-section-update", { topicId: helm, sectionId: sectionIds[0], status: "approved" }),
+      await call("admin/topic-section-update", { topicId: helm, expectedName: "Helm", sectionId: sectionIds[0], status: "approved" }),
     ).toMatchObject(refused("NOT_FOUND"));
     expect(
       await call("admin/topic-section-update", {
         topicId: "00000000-0000-4000-8000-000000000000",
+        expectedName: "Gone",
         sectionId: sectionIds[0],
         status: "approved",
       }),

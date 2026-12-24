@@ -1,0 +1,32 @@
+meta {
+  name: topic
+  type: http
+  seq: 9
+}
+
+post {
+  url: {{baseUrl}}/admin/topic
+  body: json
+  auth: none
+}
+
+headers {
+  Cookie: {{adminCookie}}
+}
+
+body:json {
+  { "topicId": "{{topicId}}" }
+}
+
+tests {
+  // Without an admin's session cookie in the environment, every admin function asks for sign-in.
+  test("shows the topic with its sections", function () {
+    expect(res.status).to.equal(200);
+    if (res.body.status === "error") {
+      expect(res.body.errorCode).to.equal("UNAUTHENTICATED");
+      return;
+    }
+    expect(res.body.output.id).to.equal(bru.getEnvVar("topicId"));
+    expect(res.body.output.sections).to.be.an("array");
+  });
+}
