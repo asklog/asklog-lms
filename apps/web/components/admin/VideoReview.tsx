@@ -219,9 +219,14 @@ function VideoCard({ video, onChange, busy, setBusy }: DecisionState & {
               {video.courses.map((course, i) => (
                 <span key={course.id}>
                   {i > 0 && ", "}
-                  <Link href={`/admin/course?id=${course.id}`} className="link">
-                    {course.title}
-                  </Link>
+                  {course.guided ? (
+                    // The course editor cannot open a guided course.
+                    course.title
+                  ) : (
+                    <Link href={`/admin/course?id=${course.id}`} className="link">
+                      {course.title}
+                    </Link>
+                  )}
                   {course.status === "draft" && " (draft)"}
                 </span>
               ))}

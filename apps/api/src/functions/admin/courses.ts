@@ -105,6 +105,7 @@ function toAdminLesson(row: LessonRow) {
     videoId: row.video.id,
     sourceTitle: (isSection ? row.sectionTitle : null) ?? row.video.title,
     videoTitle: row.video.title,
+    videoPublishedAt: iso(row.video.publishedAt),
     startSeconds: isSection ? row.startSeconds : null,
     endSeconds: isSection ? row.endSeconds : null,
     available: reason === null,

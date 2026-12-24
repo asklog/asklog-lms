@@ -171,6 +171,7 @@ function TopicCard({ topic, onChange, busy, setBusy }: DecisionState & {
                 variant="ghost"
                 onClick={() => {
                   setName(topic.name);
+                  setError(null);
                   setRenaming(false);
                 }}
               >
@@ -191,13 +192,14 @@ function TopicCard({ topic, onChange, busy, setBusy }: DecisionState & {
               Rename
             </Button>
           )}
+          {/* A decision would drop the name being typed, so it waits for Save name or Cancel. */}
           {topic.status !== "rejected" && (
-            <Button size="sm" onClick={() => update({ status: "rejected" })} disabled={busy}>
+            <Button size="sm" onClick={() => update({ status: "rejected" })} disabled={busy || renaming}>
               Reject
             </Button>
           )}
           {topic.status !== "approved" && (
-            <Button size="sm" variant="teal" icon="check" onClick={() => update({ status: "approved" })} disabled={busy}>
+            <Button size="sm" variant="teal" icon="check" onClick={() => update({ status: "approved" })} disabled={busy || renaming}>
               Approve
             </Button>
           )}

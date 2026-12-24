@@ -40,6 +40,8 @@ export const adminLessonSchema = z.object({
   /** The section's title, or the video's for a whole-video lesson. */
   sourceTitle: z.string(),
   videoTitle: z.string(),
+  /** When the video was published: streams often share a title. */
+  videoPublishedAt: isoTime.nullable(),
   /** The span, for a section lesson. */
   startSeconds: z.number().nullable(),
   endSeconds: z.number().nullable(),

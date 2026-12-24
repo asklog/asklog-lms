@@ -10,7 +10,7 @@ import {
   type AdminLibraryVideo,
   type Level,
 } from "@asklog-lms/contracts";
-import { formatTimecode } from "@asklog-lms/design";
+import { formatDate, formatTimecode } from "@asklog-lms/design";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/Button";
@@ -32,6 +32,8 @@ export interface DraftLesson {
   targetId: string;
   title: string;
   sourceTitle: string;
+  /** The video's date, or "": streams often share a title. */
+  date: string;
   detail: string;
   available: boolean;
 }
@@ -51,6 +53,10 @@ function span(start: number | null, end: number | null): string {
   return `${formatTimecode(start)}${end !== null ? `-${formatTimecode(end)}` : ""}`;
 }
 
+const joined = (...parts: string[]) => parts.filter(Boolean).join(" · ");
+/** What a control calls a lesson's source: its title and date. */
+const sourceLabel = (title: string, date: string) => [title, date].filter(Boolean).join(", ");
+
 /** The saved outline as the editor holds it. */
 export function toDraft(course: AdminCourse): DraftModule[] {
   return course.modules.map((module) => ({
@@ -64,10 +70,11 @@ export function toDraft(course: AdminCourse): DraftModule[] {
       targetId: lesson.kind === "section" ? lesson.sectionId! : lesson.videoId,
       title: lesson.title ?? "",
       sourceTitle: lesson.sourceTitle,
+      date: formatDate(lesson.videoPublishedAt),
       detail:
         lesson.kind === "section"
-          ? `${lesson.videoTitle} · ${span(lesson.startSeconds, lesson.endSeconds)}`
-          : "Whole video",
+          ? joined(lesson.videoTitle, formatDate(lesson.videoPublishedAt), span(lesson.startSeconds, lesson.endSeconds))
+          : joined("Whole video", formatDate(lesson.videoPublishedAt)),
       available: lesson.available,
     })),
   }));
@@ -319,7 +326,13 @@ function Editor({ initial }: { initial: AdminCourse }) {
         />
         {!published && (
           // Changing the saved revision invalidates an open confirmation.
-          <DeleteDraft key={course.revision} courseId={course.course.id} revision={course.revision} onBusy={setBusy} />
+          <DeleteDraft
+            key={course.revision}
+            courseId={course.course.id}
+            revision={course.revision}
+            unseen={stale || conflicts.length > 0}
+            onBusy={setBusy}
+          />
         )}
       </fieldset>
     </>
@@ -368,7 +381,7 @@ function ModuleEditor({ module, index, count, targeted, onTarget, onChange, onMo
           <li key={lesson.key} className={styles.lesson}>
             <div className={styles.rowText}>
               <label className="sr-only" htmlFor={`lesson-${lesson.key}`}>
-                Title for {lesson.sourceTitle}
+                Title for {sourceLabel(lesson.sourceTitle, lesson.date)}
               </label>
               <input
                 id={`lesson-${lesson.key}`}
@@ -381,7 +394,7 @@ function ModuleEditor({ module, index, count, targeted, onTarget, onChange, onMo
                 }
               />
               <p className={styles.meta}>
-                {lesson.detail}
+                {joined(lesson.sourceTitle, lesson.detail)}
                 {!lesson.available && (
                   <>
                     {" "}
@@ -392,20 +405,20 @@ function ModuleEditor({ module, index, count, targeted, onTarget, onChange, onMo
             </div>
             <div className={styles.actions}>
               <IconButton
-                label={`Move ${lesson.sourceTitle} up`}
+                label={`Move ${sourceLabel(lesson.sourceTitle, lesson.date)} up`}
                 icon="up"
                 disabled={l === 0}
                 onClick={() => setLessons(move(module.lessons, l, l - 1))}
               />
               <IconButton
-                label={`Move ${lesson.sourceTitle} down`}
+                label={`Move ${sourceLabel(lesson.sourceTitle, lesson.date)} down`}
                 icon="down"
                 disabled={l === module.lessons.length - 1}
                 onClick={() => setLessons(move(module.lessons, l, l + 1))}
               />
               {others.length > 0 && (
                 <select
-                  aria-label={`Move ${lesson.sourceTitle} to another module`}
+                  aria-label={`Move ${sourceLabel(lesson.sourceTitle, lesson.date)} to another module`}
                   className={styles.iconButton}
                   style={{ width: "auto", paddingInline: 6 }}
                   value=""
@@ -422,7 +435,7 @@ function ModuleEditor({ module, index, count, targeted, onTarget, onChange, onMo
                 </select>
               )}
               <IconButton
-                label={`Remove ${lesson.sourceTitle}`}
+                label={`Remove ${sourceLabel(lesson.sourceTitle, lesson.date)}`}
                 icon="close"
                 onClick={() => setLessons(module.lessons.filter((_, j) => j !== l))}
               />
@@ -494,11 +507,20 @@ function Library({
       targetId: s.id,
       title: "",
       sourceTitle: s.title,
-      detail: `${s.video.title} · ${span(s.startSeconds, s.endSeconds)}`,
+      date: formatDate(s.video.publishedAt),
+      detail: joined(s.video.title, formatDate(s.video.publishedAt), span(s.startSeconds, s.endSeconds)),
       available: s.video.available,
     });
   const addVideo = (v: AdminLibraryVideo) =>
-    onAdd({ kind: "video", targetId: v.id, title: "", sourceTitle: v.title, detail: "Whole video", available: v.available });
+    onAdd({
+      kind: "video",
+      targetId: v.id,
+      title: "",
+      sourceTitle: v.title,
+      date: formatDate(v.publishedAt),
+      detail: joined("Whole video", formatDate(v.publishedAt)),
+      available: v.available,
+    });
 
   return (
     <section aria-labelledby="library" className={styles.card}>
@@ -556,7 +578,8 @@ function Library({
                   <LibraryRow
                     key={s.id}
                     title={s.title}
-                    detail={`${s.video.title} · ${span(s.startSeconds, s.endSeconds)}`}
+                    date={formatDate(s.video.publishedAt)}
+                    detail={joined(s.video.title, formatDate(s.video.publishedAt), span(s.startSeconds, s.endSeconds))}
                     available={s.video.available}
                     added={inCourse.has(`section:${s.id}`)}
                     onAdd={() => addSection(s)}
@@ -566,7 +589,8 @@ function Library({
                   <LibraryRow
                     key={v.id}
                     title={v.title}
-                    detail={v.durationSeconds !== null ? formatTimecode(v.durationSeconds) : "Length unknown"}
+                    date={formatDate(v.publishedAt)}
+                    detail={joined(formatDate(v.publishedAt), v.durationSeconds !== null ? formatTimecode(v.durationSeconds) : "Length unknown")}
                     available={v.available}
                     added={inCourse.has(`video:${v.id}`)}
                     onAdd={() => addVideo(v)}
@@ -579,7 +603,7 @@ function Library({
   );
 }
 
-function LibraryRow(props: { title: string; detail: string; available: boolean; added: boolean; onAdd: () => void }) {
+function LibraryRow(props: { title: string; date: string; detail: string; available: boolean; added: boolean; onAdd: () => void }) {
   return (
     <li className={styles.row}>
       <div className={styles.rowText}>
@@ -594,7 +618,7 @@ function LibraryRow(props: { title: string; detail: string; available: boolean; 
           )}
         </p>
       </div>
-      <Button size="sm" variant="soft" onClick={props.onAdd} disabled={props.added} aria-label={`Add ${props.title}`}>
+      <Button size="sm" variant="soft" onClick={props.onAdd} disabled={props.added} aria-label={`Add ${sourceLabel(props.title, props.date)}`}>
         {props.added ? "Added" : "Add"}
       </Button>
     </li>
@@ -738,7 +762,13 @@ function Details({ course, form, changed, conflicts, onKeep, onChange, onSaved, 
   );
 }
 
-function DeleteDraft({ courseId, revision, onBusy }: { courseId: string; revision: string; onBusy: (busy: boolean) => void }) {
+/** `unseen`: the saved draft has changes this tab does not show, so it cannot be deleted from here. */
+function DeleteDraft({ courseId, revision, unseen, onBusy }: {
+  courseId: string;
+  revision: string;
+  unseen: boolean;
+  onBusy: (busy: boolean) => void;
+}) {
   const router = useRouter();
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -758,7 +788,7 @@ function DeleteDraft({ courseId, revision, onBusy }: { courseId: string; revisio
 
   return (
     <div className={styles.actions} style={{ marginTop: 24 }}>
-      {asking ? (
+      {asking && !unseen ? (
         <>
           <span className="c-2">Delete this draft and its outline?</span>
           <Button size="sm" onClick={remove}>
@@ -769,9 +799,12 @@ function DeleteDraft({ courseId, revision, onBusy }: { courseId: string; revisio
           </Button>
         </>
       ) : (
-        <Button size="sm" variant="ghost" onClick={() => setAsking(true)}>
-          Delete draft
-        </Button>
+        <>
+          <Button size="sm" variant="ghost" onClick={() => setAsking(true)} disabled={unseen}>
+            Delete draft
+          </Button>
+          {unseen && <span className={styles.meta}>The saved draft has changes not shown here. Review them before deleting it.</span>}
+        </>
       )}
       {error && (
         <p className={styles.error} role="alert">

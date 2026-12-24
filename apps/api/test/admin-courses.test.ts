@@ -124,6 +124,9 @@ describe("admin/courses and admin/course", () => {
       [POOLING, true],
       [WITHDRAWN, false],
     ]);
+    // Streams often share a title: the date tells them apart.
+    const [first] = await db().select().from(videos).where(eq(videos.id, output.modules[1].lessons[0].videoId));
+    expect(output.modules[1].lessons[0].videoPublishedAt).toBe(first!.publishedAt!.toISOString());
     // The admin sees what a withdrawn lesson points at, unlike a viewer.
     expect(output.modules[1].lessons[2]).toMatchObject({ kind: "video", videoId: video[WITHDRAWN], unavailableReason: "removed" });
   });

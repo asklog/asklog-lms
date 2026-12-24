@@ -207,9 +207,44 @@ describe("TopicReview", () => {
     await userEvent.click(within(card).getByRole("button", { name: "Reject" }));
     expect((await within(card).findByRole("alert")).textContent).toBe("Another topic that is not rejected already has this name.");
   });
+
+  it("holds the topic's decisions while a rename is open, and through a name conflict", async () => {
+    call.mockResolvedValueOnce({ topics: [topic], page: { hasMore: false } })
+      .mockRejectedValueOnce(new AdminError("CONFLICT", "That name is taken."));
+    render(<TopicReview />);
+    const card = await screen.findByRole("article", { name: "PgBouncer" });
+    const decision = (name: string) => within(card).getByRole("button", { name }).hasAttribute("disabled");
+    await userEvent.click(within(card).getByRole("button", { name: "Rename" }));
+    expect([decision("Approve"), decision("Reject")]).toEqual([true, true]);
+    await userEvent.clear(within(card).getByLabelText("Topic name"));
+    await userEvent.type(within(card).getByLabelText("Topic name"), "Pooling");
+    await userEvent.click(within(card).getByRole("button", { name: "Save name" }));
+    await within(card).findByText("That name is taken.");
+    expect(within(card).getByDisplayValue("Pooling")).toBeTruthy();
+    expect([decision("Approve"), decision("Reject")]).toEqual([true, true]);
+    await userEvent.click(within(card).getByRole("button", { name: "Cancel" }));
+    expect(within(card).queryByRole("alert")).toBeNull();
+    expect([decision("Approve"), decision("Reject")]).toEqual([false, false]);
+    expect(call).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("VideoReview", () => {
+  it("links a video's courses to their editor, but names a guided course without a link", async () => {
+    const used = { status: "draft", slug: "c" };
+    call.mockResolvedValueOnce({
+      videos: [{
+        id: "video", title: "Stream", flaggedAt: null, durationSeconds: null, availability: "available", playbackConfirmedAt: null,
+        courses: [{ ...used, id: "regular", title: "Regular" }, { ...used, id: "guided", title: "Guided", guided: true }],
+      }],
+      page: { hasMore: false }, flaggedCount: 0,
+    });
+    render(<VideoReview />);
+    expect((await screen.findByRole("link", { name: "Regular" })).getAttribute("href")).toBe("/admin/course?id=regular");
+    expect(screen.getByText(/Guided/)).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Guided" })).toBeNull();
+  });
+
   it("resolves the exact flag reviewed, then gets the next flag without skipping or counting twice", async () => {
     const flaggedAt = "2026-12-01T00:00:00.000Z";
     const video = {
@@ -297,6 +332,7 @@ describe("the course outline", () => {
             videoId: topic.sections[0]!.videoId,
             sourceTitle: "Too many clients",
             videoTitle: "Stream 1",
+            videoPublishedAt: "2026-10-23T18:00:00.000Z",
             startSeconds: 8070,
             endSeconds: 8590,
             available: true,
@@ -310,6 +346,7 @@ describe("the course outline", () => {
             videoId: "88888888-8888-4888-8888-888888888888",
             sourceTitle: "Serverless runs Postgres out of connections",
             videoTitle: "Serverless runs Postgres out of connections",
+            videoPublishedAt: "2026-12-02T18:00:00.000Z",
             startSeconds: null,
             endSeconds: null,
             available: true,
@@ -371,6 +408,41 @@ describe("the course outline", () => {
     await userEvent.click(screen.getByRole("button", { name: "Delete draft" }));
     expect(call).toHaveBeenLastCalledWith("course-delete", { courseId: course.course.id, revision: saved.revision });
     expect(screen.queryByText("Delete this draft and its outline?")).toBeNull();
+  });
+
+  it("does not delete an outline another tab saved and this one never showed", async () => {
+    const lesson = { ...course.modules[0]!.lessons[1]!, id: "third", title: "Added in another tab", videoId: "third-video" };
+    const saved = {
+      ...course, revision: "d".repeat(64), outlineVersion: "b".repeat(64), course: { ...course.course, goal: "Goal" },
+      modules: [{ ...course.modules[0]!, lessons: [...course.modules[0]!.lessons, lesson] }],
+    };
+    openEditor(saved);
+    await userEvent.type(await screen.findByLabelText("Module 1 title"), " here");
+    await userEvent.type(screen.getByLabelText("Goal"), "Goal");
+    await userEvent.click(screen.getByRole("button", { name: "Save details" }));
+    await screen.findByText("Details saved.");
+    expect(screen.queryByDisplayValue("Added in another tab")).toBeNull();
+    const remove = screen.getByRole("button", { name: "Delete draft" });
+    expect(remove.hasAttribute("disabled")).toBe(true);
+    await userEvent.click(remove);
+    expect(screen.queryByText("Delete this draft and its outline?")).toBeNull();
+    expect(call).not.toHaveBeenCalledWith("course-delete", expect.anything());
+  });
+
+  it("tells streams that share a title apart by date, in the library and under a custom lesson title", async () => {
+    window.history.replaceState(null, "", `/admin/course?id=${course.course.id}`);
+    const stream = { id: "one", title: "Vibe coding", durationSeconds: 60, available: true, publishedAt: "2026-12-06T00:00:00.000Z" };
+    call.mockResolvedValueOnce(course)
+      .mockResolvedValueOnce({ sections: [], videos: [], page: { hasMore: false } })
+      .mockResolvedValueOnce({ sections: [], videos: [stream, { ...stream, id: "two", publishedAt: "2026-12-07T00:00:00.000Z" }], page: { hasMore: false } });
+    render(<CourseEditor />);
+    expect(await screen.findByText("Too many clients · Stream 1 · 23 Oct 2026 · 2:14:30-2:23:10")).toBeTruthy();
+    expect(screen.getByText("Serverless runs Postgres out of connections · Whole video · 2 Dec 2026")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Whole videos" }));
+    await screen.findByText("6 Dec 2026 · 1:00");
+    await userEvent.click(screen.getByRole("button", { name: "Add Vibe coding, 7 Dec 2026" }));
+    expect(screen.getByText("Vibe coding · Whole video · 7 Dec 2026")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Remove Vibe coding, 7 Dec 2026" })).toBeTruthy();
   });
 
   it("preserves all draft edits and keeps the address editable when another tab publishes", async () => {
@@ -445,9 +517,12 @@ describe("the course outline", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("Remote");
     expect(screen.getByDisplayValue("Local")).toBeTruthy();
     const save = screen.getByRole("button", { name: "Save details" });
+    const remove = screen.getByRole("button", { name: "Delete draft" });
     expect(save.hasAttribute("disabled")).toBe(true);
+    expect(remove.hasAttribute("disabled")).toBe(true);
     await userEvent.click(screen.getByRole("button", { name: "Keep my edit" }));
     expect(save.hasAttribute("disabled")).toBe(false);
+    expect(remove.hasAttribute("disabled")).toBe(false);
   });
 
   it("keeps unsaved outline edits when returning to draft", async () => {
